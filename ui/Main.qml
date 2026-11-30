@@ -71,7 +71,8 @@ ApplicationWindow {
     property var ttsVoiceModel: blanky.ttsVoiceOptions ? blanky.ttsVoiceOptions.split("|") : []
     property var stateMap: ({})
     property var commStateMap: ({})
-    readonly property bool technicalEvents: blanky.technicalEventsEnabled
+    readonly property string eventViewMode: blanky.eventViewMode
+    readonly property bool tabularEvents: eventViewMode !== "simple"
     property bool popupBackdropVisible: false
     property bool systemTransitionActive: false
     property string systemTransitionAction: ""
@@ -435,7 +436,7 @@ ApplicationWindow {
         eventsScroll.contentX = Math.max(0, Math.min(eventsScroll.contentX, eventsScroll.contentWidth - eventsScroll.width))
     }
 
-    onTechnicalEventsChanged: {
+    onEventViewModeChanged: {
         if (!eventsScroll)
             return
         eventsScroll.followTail = true
@@ -988,9 +989,29 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 spacing: 8
 
-                                Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                                Item {
+                                    objectName: "eventColumnHeader"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredHeight: root.tabularEvents ? eventColumnTitles.implicitHeight : 0
+                                    clip: true
+
+                                    Text {
+                                        id: eventColumnTitles
+                                        visible: root.tabularEvents && !root.systemTransitionActive
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        x: -eventsScroll.contentX
+                                        text: blanky.monitorEventsHeader
+                                        textFormat: Text.PlainText
+                                        font.family: "DejaVu Sans Mono"
+                                        font.pixelSize: Math.round(12 * root.textScale)
+                                        font.bold: true
+                                        color: root.mutedText
+                                    }
+                                }
 
                                 MenuActionButton {
+                                    objectName: "exportEventsCsv"
                                     text: t("exportData")
                                     toolTip: t("tooltipExportData")
                                     Layout.preferredWidth: 130
@@ -1004,6 +1025,7 @@ ApplicationWindow {
                                 }
 
                                 MenuActionButton {
+                                    objectName: "exportEventsPdf"
                                     text: t("exportReport")
                                     toolTip: t("tooltipExportReport")
                                     Layout.preferredWidth: Math.round(160 * root.controlScale)
@@ -1018,25 +1040,6 @@ ApplicationWindow {
                             }
                         }
 
-                        Item {
-                            objectName: "eventColumnHeader"
-                            visible: root.technicalEvents && !root.systemTransitionActive
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: eventColumnTitles.implicitHeight
-                            clip: true
-
-                            Text {
-                                id: eventColumnTitles
-                                x: -eventsScroll.contentX
-                                text: blanky.monitorEventsHeader
-                                textFormat: Text.PlainText
-                                font.family: "DejaVu Sans Mono"
-                                font.pixelSize: Math.round(12 * root.textScale)
-                                font.bold: true
-                                color: root.mutedText
-                            }
-                        }
-
                         Flickable {
                             id: eventsScroll
                             objectName: "eventsViewport"
@@ -1047,7 +1050,7 @@ ApplicationWindow {
                             clip: true
                             contentWidth: Math.max(width, eventsContent.width + 12)
                             contentHeight: eventsContent.height
-                            flickableDirection: root.technicalEvents ? Flickable.AutoFlickIfNeeded : Flickable.VerticalFlick
+                            flickableDirection: root.tabularEvents ? Flickable.AutoFlickIfNeeded : Flickable.VerticalFlick
                             boundsBehavior: Flickable.StopAtBounds
                             onVisibleChanged: if (visible) eventsAutoscrollTimer.restart()
                             onHeightChanged: if (visible) eventsAutoscrollTimer.restart()
@@ -1060,7 +1063,7 @@ ApplicationWindow {
                             }
 
                             ScrollBar.horizontal: ScrollBar {
-                                policy: root.technicalEvents ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                                policy: root.tabularEvents ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
                             }
                             ScrollBar.vertical: ScrollBar {
                                 policy: ScrollBar.AlwaysOn
@@ -1070,14 +1073,15 @@ ApplicationWindow {
                             TextEdit {
                                 id: eventsContent
                                 objectName: "eventsHistory"
-                                width: root.technicalEvents ? Math.max(eventsScroll.width - 12, contentWidth + 4) : Math.max(0, eventsScroll.width - 12)
+                                width: root.tabularEvents ? Math.max(eventsScroll.width - 12, contentWidth + 4) : Math.max(0, eventsScroll.width - 12)
                                 height: Math.max(eventsScroll.height, contentHeight + 6)
-                                text: root.technicalEvents ? blanky.monitorEventsRichText : blanky.monitorEventsSummary
+                                text: root.eventViewMode === "technical" ? blanky.monitorEventsRichText
+                                      : root.eventViewMode === "compact" ? blanky.monitorEventsCompact : blanky.monitorEventsSummary
                                 readOnly: true
                                 selectByMouse: true
-                                wrapMode: root.technicalEvents ? TextEdit.NoWrap : TextEdit.Wrap
+                                wrapMode: root.tabularEvents ? TextEdit.NoWrap : TextEdit.Wrap
                                 color: root.textColor
-                                font.family: root.technicalEvents ? "DejaVu Sans Mono" : root.font.family
+                                font.family: root.tabularEvents ? "DejaVu Sans Mono" : root.font.family
                                 font.pixelSize: Math.round(12 * root.textScale)
                                 textFormat: TextEdit.RichText
                             }
@@ -2600,14 +2604,23 @@ ApplicationWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 2
-                            Label { text: t("technicalEvents"); color: root.textColor; font.bold: true; font.pixelSize: Math.round(12 * root.textScale); Layout.fillWidth: true }
-                            Label { text: t("technicalEventsDescription"); color: root.mutedText; font.pixelSize: Math.round(10 * root.textScale); Layout.fillWidth: true; elide: Text.ElideRight }
+                            Label { text: t("eventView"); color: root.textColor; font.bold: true; font.pixelSize: Math.round(12 * root.textScale); Layout.fillWidth: true }
+                            Label { text: t("eventViewDescription"); color: root.mutedText; font.pixelSize: Math.round(10 * root.textScale); Layout.fillWidth: true; elide: Text.ElideRight }
                         }
 
-                        Switch {
-                            checked: blanky.technicalEventsEnabled
-                            Accessible.name: t("technicalEvents")
-                            onToggled: blanky.setTechnicalEventsEnabled(checked)
+                        ComboBox {
+                            objectName: "eventViewPicker"
+                            readonly property var modes: ["simple", "compact", "technical"]
+                            model: [t("eventViewSimple"), t("eventViewCompact"), t("eventViewTechnical")]
+                            currentIndex: Math.max(0, modes.indexOf(root.eventViewMode))
+                            Layout.preferredWidth: Math.round(124 * root.controlScale)
+                            font.pixelSize: Math.round(12 * root.textScale)
+                            palette.button: root.panelAltColor
+                            palette.buttonText: root.textColor
+                            palette.base: root.panelAltColor
+                            palette.text: root.textColor
+                            Accessible.name: t("eventView")
+                            onActivated: blanky.setEventViewMode(modes[index])
                         }
                     }
                 }

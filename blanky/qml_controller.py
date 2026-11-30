@@ -47,7 +47,7 @@ from blanky.color_vision_profiles import get_profile_tokens
 from blanky.command_messages import rejection_for_event, rejection_message
 from blanky.audio_coordinator import AudioCoordinator
 from blanky.audio_messages import command_group_key, operational_speech
-from blanky.operator_events import operator_message, pending_message, summarize_events
+from blanky.operator_events import compact_events, operator_message, pending_message, summarize_events
 from blanky.preference_intents import handle_preference
 from blanky.event_columns import DESCRIPTION_WIDTH, event_divider, event_header, event_prefix
 
@@ -67,7 +67,7 @@ class BlankyController(QObject):
     appearanceTextScaleChanged = Signal()
     displayScaleProfileChanged = Signal()
     hoverAnimationsEnabledChanged = Signal()
-    technicalEventsEnabledChanged = Signal()
+    eventViewModeChanged = Signal()
     customAppearanceChanged = Signal()
     monitorEventsTextChanged = Signal()
     listeningChanged = Signal()
@@ -260,13 +260,18 @@ class BlankyController(QObject):
         self._hover_animations_enabled = bool(
             self._settings.value("hoverAnimationsEnabled", True, type=bool)
         )
-        self._technical_events_enabled = self._settings.value("technicalEventsEnabled", False, type=bool)
+        old_event_mode = "technical" if self._settings.value("technicalEventsEnabled", False, type=bool) else "simple"
+        self._event_view_mode = self._settings.value("eventViewMode", old_event_mode, type=str)
+        if self._event_view_mode not in {"simple", "compact", "technical"}:
+            self._event_view_mode = old_event_mode
         self._custom_hue = self._saved_appearance_value("customHue", 205.0, 0.0, 360.0)
         self._custom_brightness = self._saved_appearance_value("customBrightness", 46.0, 20.0, 80.0)
         self._custom_contrast = self._saved_appearance_value("customContrast", 88.0, 60.0, 100.0)
         self._dark_mode = self._appearance_mode != "light"
         self._monitor_events_rich_text = ""
         self._monitor_events_summary = ""
+        self._monitor_events_compact = ""
+        self._event_render_key = None
         self._language = "pt"
         self._tts_voice = set_tts_voice("", self._language)
         self._tts_speed = 1.0
@@ -402,9 +407,9 @@ class BlankyController(QObject):
     def hoverAnimationsEnabled(self):
         return self._hover_animations_enabled
 
-    @Property(bool, notify=technicalEventsEnabledChanged)
-    def technicalEventsEnabled(self):
-        return self._technical_events_enabled
+    @Property(str, notify=eventViewModeChanged)
+    def eventViewMode(self):
+        return self._event_view_mode
 
     @Property(float, notify=customAppearanceChanged)
     def customHue(self):
@@ -425,6 +430,10 @@ class BlankyController(QObject):
     @Property(str, notify=monitorEventsTextChanged)
     def monitorEventsSummary(self):
         return self._monitor_events_summary
+
+    @Property(str, notify=monitorEventsTextChanged)
+    def monitorEventsCompact(self):
+        return self._monitor_events_compact
 
     @Property(str, notify=languageChanged)
     def monitorEventsHeader(self):
@@ -715,13 +724,13 @@ class BlankyController(QObject):
         self._settings.sync()
         self.hoverAnimationsEnabledChanged.emit()
 
-    @Slot(bool)
-    def setTechnicalEventsEnabled(self, enabled: bool):
-        if self._technical_events_enabled != enabled:
-            self._technical_events_enabled = enabled
-            self._settings.setValue("technicalEventsEnabled", enabled)
+    @Slot(str)
+    def setEventViewMode(self, mode: str):
+        if mode in {"simple", "compact", "technical"} and mode != self._event_view_mode:
+            self._event_view_mode = mode
+            self._settings.setValue("eventViewMode", mode)
             self._settings.sync()
-            self.technicalEventsEnabledChanged.emit()
+            self.eventViewModeChanged.emit()
 
     @Slot(float)
     def setCustomHue(self, value: float):
@@ -1048,7 +1057,6 @@ class BlankyController(QObject):
 
     @Slot(object, str, str, str)
     def _queue_text_commands(self, items, raw: str, source: str, language: str):
-        self._stop_and_flush_audio()
         if not items:
             _, response = self._bridge.process_command("UNKNOWN", language, source=source)
             self._set_status(self._tr("text_no_commands"))
@@ -1158,7 +1166,7 @@ class BlankyController(QObject):
             other_detail = self._bridge.last_event_message(other)
             localized = {self._language: spoken,
                          other: operational_speech(command, accepted, other_detail, other)}
-            self._enqueue_tts(spoken, priority="operational" if accepted else "critical",
+            self._enqueue_tts(spoken, priority="operational" if accepted else "requested",
                               group=accepted, group_key=command_group_key(command), localized=localized)
 
     @Slot()
@@ -1315,10 +1323,13 @@ class BlankyController(QObject):
             self._datetime_text = text
             self.dateTimeTextChanged.emit()
 
-    def _set_monitor_events_rich_text(self, rich_text: str, summary: str):
-        if self._monitor_events_rich_text != rich_text or self._monitor_events_summary != summary:
+    def _set_monitor_events_rich_text(self, rich_text: str, summary: str, compact: str):
+        if (self._monitor_events_rich_text, self._monitor_events_summary, self._monitor_events_compact) != (
+            rich_text, summary, compact
+        ):
             self._monitor_events_rich_text = rich_text
             self._monitor_events_summary = summary
+            self._monitor_events_compact = compact
             self.monitorEventsTextChanged.emit()
 
     def _set_listening(self, value: bool):
@@ -1629,10 +1640,11 @@ class BlankyController(QObject):
             return colors["robot"]
         return colors["normal"]
 
-    def _build_monitor_events_rich_text(self, snapshot: dict) -> str:
+    def _build_monitor_events_rich_text(self, snapshot: dict, *, compact: bool = False) -> str:
         current_generation = int(snapshot.get("event_generation", 0) or 0)
         rich_rows = []
-        for ev in snapshot.get("events", []):
+        events = snapshot.get("events", [])
+        for ev in compact_events(events) if compact else events:
             event_id = int(ev.get("id", 0) or 0)
             event_label = f"[{event_id:03d}]"
             event_time = str(ev.get("time") or "")
@@ -1644,10 +1656,12 @@ class BlankyController(QObject):
                        else str(ev.get("command") or ""))
             is_previous_session = int(ev.get("generation", 0) or 0) < current_generation
             color = "#6d8290" if is_previous_session else self._event_visual_color(command, bool(ev.get("accepted")))
-            detail_lines = textwrap.wrap(
-                self._localized_event_detail(ev), width=DESCRIPTION_WIDTH,
-                break_long_words=False, break_on_hyphens=False,
-            ) or [""]
+            detail = self._localized_event_detail(ev)
+            if compact:
+                detail_lines = [" ".join((operator_message(ev, self._language) or detail).split())]
+            else:
+                detail_lines = textwrap.wrap(detail, width=DESCRIPTION_WIDTH,
+                                             break_long_words=False, break_on_hyphens=False) or [""]
             prefix = event_prefix(event_label, event_time, source, command, status)
             # Continuations begin under Description only; repeating separators
             # makes wrapped rows look like misaligned columns.
@@ -2003,8 +2017,17 @@ class BlankyController(QObject):
 
         self._set_comm_status_compact(self._build_comm_status_compact(health))
         self._set_comm_details_compact(self._build_comm_details_compact(health))
-        self._set_monitor_events_rich_text(self._build_monitor_events_rich_text(snapshot),
-                                           self._build_monitor_events_summary(snapshot))
+        events = snapshot.get("events", [])
+        render_key = (
+            len(events), events[-1]["id"] if events else None, snapshot.get("event_generation"),
+            snapshot.get("control_mode"), self._language, self._appearance_mode, self._dark_mode,
+            self._color_vision_profile, self._appearance_text_scale,
+        )
+        if render_key != self._event_render_key:
+            self._set_monitor_events_rich_text(self._build_monitor_events_rich_text(snapshot),
+                                               self._build_monitor_events_summary(snapshot),
+                                               self._build_monitor_events_rich_text(snapshot, compact=True))
+            self._event_render_key = render_key
 
         if not self._listening:
             for ev in self._wakeword.get_events():
@@ -2012,7 +2035,6 @@ class BlankyController(QObject):
                 self.startVoice()
                 break
 
-        events = snapshot.get("events", [])
         for ev in events:
             event_id = int(ev.get("id", 0))
             if event_id <= self._last_event_id_seen:
@@ -2035,7 +2057,7 @@ class BlankyController(QObject):
                                     else rejection_for_event(ev, other))
                     localized = {self._language: spoken,
                                  other: operational_speech(command, bool(ev.get("accepted")), other_detail, other)}
-                    self._enqueue_tts(spoken, priority="operational" if ev.get("accepted") else "critical",
+                    self._enqueue_tts(spoken, priority="operational" if ev.get("accepted") else "requested",
                                       group=bool(ev.get("accepted")), group_key=command_group_key(command),
                                       localized=localized)
             elif ev.get("source") == "plc" and ev.get("reason") in {"state_observed", "state_change", "system_error"}:

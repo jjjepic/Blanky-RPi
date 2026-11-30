@@ -45,6 +45,7 @@ _PLAYBACK_SERIAL_LOCK = threading.Lock()
 _ACTIVE_PLAY_CANCEL: Optional[threading.Event] = None
 _ACTIVE_APLAY: Optional[subprocess.Popen] = None
 _LOG = logging.getLogger(__name__)
+_SPEECH_LEAD_SECONDS = 0.22
 
 _SETTINGS_LIMITS = {
     "calibration_seconds": (0.08, 1.20),
@@ -560,24 +561,48 @@ def _record_wav_once(path: str, seconds: int = SECONDS, fs: Optional[int] = None
     wav.write(path, current_fs, audio_i16)
 
 
-def _normalize_audio_for_playback(data) -> tuple[np.ndarray, int]:
+def _normalize_audio_for_playback(data, *, speech: bool = False) -> tuple[np.ndarray, int]:
     sr, raw = data
     arr = np.asarray(raw)
     if arr.size == 0:
         return np.zeros((0,), dtype=np.float32), int(sr)
 
-    if arr.dtype.kind in {"i", "u"}:
-        maxv = float(np.iinfo(arr.dtype).max or 1)
-        audio = arr.astype(np.float32) / maxv
-    else:
-        audio = arr.astype(np.float32)
+    audio = arr.astype(np.float32)
+    if arr.dtype.kind == "i":
+        audio /= float(-np.iinfo(arr.dtype).min)
+    elif arr.dtype.kind == "u":
+        midpoint = 1 << (arr.dtype.itemsize * 8 - 1)
+        audio = (audio - midpoint) / midpoint
+    audio = np.clip(np.nan_to_num(audio), -1.0, 1.0)
+
+    if speech:
+        peak = float(np.max(np.abs(audio)))
+        if peak > 0.001:
+            active = audio[np.abs(audio) > peak * 0.1]
+            rms = float(np.sqrt(np.mean(active * active)))
+            audio *= min(2.5, max(1.0, 0.18 / rms))
+            # Keep headroom when raising quiet speech without flattening its peaks.
+            magnitude = np.abs(audio)
+            over = magnitude > 0.80
+            audio[over] = np.sign(audio[over]) * (0.80 + 0.18 * np.tanh((magnitude[over] - 0.80) / 0.18))
 
     audio = np.clip(audio * float(_AUDIO_OUTPUT_VOLUME), -1.0, 1.0)
     return audio, int(sr)
 
 
+def _prime_speech_output(audio: np.ndarray, sr: int) -> np.ndarray:
+    # Some outputs mute between streams. A quiet, faded lead-in wakes them before speech.
+    count = round(sr * _SPEECH_LEAD_SECONDS)
+    time_axis = np.arange(count, dtype=np.float32) / sr
+    primer = (0.01 * _AUDIO_OUTPUT_VOLUME * np.sin(2 * np.pi * 440 * time_axis)
+              * np.sin(np.pi * time_axis / _SPEECH_LEAD_SECONDS) ** 2).astype(np.float32)
+    if audio.ndim == 2:
+        primer = np.repeat(primer[:, None], audio.shape[1], axis=1)
+    return np.concatenate((primer, audio), axis=0)
+
+
 def _play_with_system_fallback(audio: np.ndarray, sr: int, cancel: threading.Event,
-                               on_started=None) -> bool:
+                               on_started=None, *, lead_seconds: float = 0.0) -> bool:
     global _ACTIVE_APLAY
     fd, tmp_path = tempfile.mkstemp(prefix="blanky_playback_", suffix=".wav")
     os.close(fd)
@@ -591,7 +616,7 @@ def _play_with_system_fallback(audio: np.ndarray, sr: int, cancel: threading.Eve
                                    stderr=subprocess.PIPE)
         with _PLAYBACK_LOCK:
             _ACTIVE_APLAY = process
-        if cancel.wait(0.03):
+        if cancel.wait(max(0.03, lead_seconds)):
             process.terminate()
             return False
         if process.poll() is not None:
@@ -629,7 +654,7 @@ def _play_with_system_fallback(audio: np.ndarray, sr: int, cancel: threading.Eve
 
 
 def play_wav_interruptible(path: str, cancel: Optional[threading.Event] = None,
-                           on_started=None) -> bool:
+                           on_started=None, *, speech: bool = True) -> bool:
     """Play off the UI thread; cancellation never waits for the whole WAV."""
     global _ACTIVE_PLAY_CANCEL
     if not _AUDIO_OUTPUT_ENABLED or float(_AUDIO_OUTPUT_VOLUME) <= 0.0:
@@ -650,40 +675,56 @@ def play_wav_interruptible(path: str, cancel: Optional[threading.Event] = None,
         with _PLAYBACK_LOCK:
             _ACTIVE_PLAY_CANCEL = cancel
         try:
-            audio, sr = _normalize_audio_for_playback(wav.read(path))
+            audio, sr = _normalize_audio_for_playback(wav.read(path), speech=speech)
             if audio.size == 0:
-                return False
+                raise ValueError("Audio file contains no samples")
             if cancel.is_set():
                 return False
+            lead_seconds = _SPEECH_LEAD_SECONDS if speech else 0.0
+            if speech:
+                audio = _prime_speech_output(audio, sr)
             try:
                 with _PLAYBACK_LOCK:
                     if cancel.is_set():
                         return False
                     sd.stop()
-                    sd.play(audio, samplerate=sr, blocking=False)
+                    sd.play(audio, samplerate=sr, blocking=False, latency="high")
                     stream = sd.get_stream()
                     if not stream.active:
                         raise RuntimeError("audio stream did not start")
-                announce()
-                while stream.active and not cancel.wait(0.03):
-                    pass
+                started = time.monotonic()
+                deadline = started + len(audio) / sr + 3.0
+                while stream.active and not cancel.is_set():
+                    now = time.monotonic()
+                    if now >= deadline:
+                        raise TimeoutError("primary audio playback timed out")
+                    if now >= started + lead_seconds:
+                        announce()
+                    cancel.wait(0.02)
                 if cancel.is_set():
                     with _PLAYBACK_LOCK:
                         sd.stop()
                     return False
+                if not announced:
+                    if time.monotonic() < started + lead_seconds:
+                        raise RuntimeError("audio stream stopped before the start of speech")
+                    announce()
+                status = sd.get_status()
+                if status and status.output_underflow:
+                    _LOG.warning("Audio output underrun on primary playback")
                 return True
             except Exception as exc:
-                if announced:
-                    raise
-                _LOG.warning("Primary audio output failed; trying aplay: %s", exc)
-                if cancel.is_set():
-                    return False
                 with _PLAYBACK_LOCK:
                     try:
                         sd.stop()
                     except Exception as stop_exc:
                         _LOG.warning("Could not reset primary audio output: %s", stop_exc)
-                return _play_with_system_fallback(audio, sr, cancel, announce)
+                if cancel.is_set():
+                    return False
+                if announced:
+                    raise
+                _LOG.warning("Primary audio output failed; trying aplay: %s", exc)
+                return _play_with_system_fallback(audio, sr, cancel, announce, lead_seconds=lead_seconds)
         finally:
             with _PLAYBACK_LOCK:
                 if _ACTIVE_PLAY_CANCEL is cancel:
@@ -691,7 +732,7 @@ def play_wav_interruptible(path: str, cancel: Optional[threading.Event] = None,
 
 
 def play_wav(path: str):
-    return play_wav_interruptible(path)
+    return play_wav_interruptible(path, speech=False)
 
 
 def stop_playback():

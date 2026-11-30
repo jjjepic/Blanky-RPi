@@ -1,6 +1,6 @@
 import unittest
 
-from blanky.operator_events import operator_message, pending_message, summarize_events
+from blanky.operator_events import compact_events, operator_message, pending_message, summarize_events
 
 
 def event(number, reason, *, request_id=None, command="MOTOR_1_OFF", source="opcua", **fields):
@@ -37,3 +37,18 @@ class OperatorEventTests(unittest.TestCase):
         self.assertEqual(operator_message(robot, "pt"), "Pedido de recolha ativo no tapete 2.")
         self.assertEqual(operator_message(event(1, "write_error"), "en"), "Send not completed: turn off motor 1.")
         self.assertEqual(pending_message("CYL_A_RETRACT", "pt"), "Recuar o cilindro A · A confirmar")
+
+    def test_compact_keeps_commands_modes_and_alarms_without_automatic_noise(self):
+        events = [
+            event(1, "queued", request_id=8, source="button"),
+            event(2, "state_change", command="PLC_STATE", source="plc", plc_key="motor_2", plc_value=1),
+            event(3, "state_observed", request_id=8, source="plc"),
+            event(4, "state_change", command="PLC_STATE", source="plc", plc_key="mode_fast", plc_value=1),
+            event(5, "system_error", command="PLC_STATE", source="plc", plc_key="system_error", plc_value=1),
+            event(6, "state_change", command="PLC_STATE", source="plc", plc_key="system_error", plc_value=0),
+            event(7, "timeout", request_id=9),
+        ]
+        rows = compact_events(events)
+        self.assertEqual([item["id"] for item in rows], [1, 4, 5, 6, 7])
+        self.assertEqual((rows[0]["reason"], rows[0]["source"]), ("state_observed", "button"))
+        self.assertEqual(len(events), 7)

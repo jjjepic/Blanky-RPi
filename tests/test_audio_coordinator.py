@@ -143,7 +143,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: "urgente" in self.played))
         release.set()
 
-    def test_late_older_tts_does_not_block_newer_reply_indefinitely(self):
+    def test_only_superseded_operational_tts_is_dropped_after_ordering_deadline(self):
         entered = threading.Event()
         release = threading.Event()
 
@@ -158,14 +158,38 @@ class CoordinatorTests(unittest.TestCase):
         self.manager = AudioCoordinator(synth, self.play, lambda *args: self.states.append(args),
                                         lambda *args: self.delivered.append(args))
         self.manager._order_wait = 0.12
-        self.submit("antiga")
+        self.submit("antiga", priority="operational", group_key="motor_1")
         self.assertTrue(entered.wait(1))
-        self.submit("nova")
+        self.submit("nova", priority="operational", group_key="motor_1")
         self.assertTrue(wait_for(lambda: "nova" in self.played))
         release.set()
         time.sleep(0.05)
         self.assertNotIn("antiga", self.played)
         self.assertTrue(any(state == "stale" for state, _ in self.states))
+
+    def test_late_requested_reply_is_still_played(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def synth(text, path, voice, speed, language):
+            if text == "primeira":
+                entered.set()
+                release.wait(1)
+            self.synth(text, path, voice, speed, language)
+
+        self.manager.close()
+        self.manager = AudioCoordinator(synth, self.play, lambda *args: self.states.append(args),
+                                        lambda *args: self.delivered.append(args))
+        self.manager._order_wait = 0.05
+        try:
+            self.submit("primeira")
+            self.assertTrue(entered.wait(1))
+            self.submit("segunda")
+            self.assertTrue(wait_for(lambda: "segunda" in self.played))
+        finally:
+            release.set()
+        self.assertTrue(wait_for(lambda: len(self.played) == 2))
+        self.assertEqual(self.played, ["segunda", "primeira"])
 
     def test_operational_group_has_bounded_wait_and_does_not_mix_user_reply(self):
         for number in range(5):
@@ -179,7 +203,43 @@ class CoordinatorTests(unittest.TestCase):
         self.assertIn("Como está o sistema?", self.played)
         self.assertNotIn("Como está o sistema?", grouped[0])
 
-    def test_requested_reply_preempts_operational_playback(self):
+    def test_requested_reply_waits_for_current_audio_to_finish(self):
+        first_started = threading.Event()
+        finish = threading.Event()
+        second_ready = threading.Event()
+        interrupted = []
+
+        def synth(text, path, voice, speed, language):
+            self.synth(text, path, voice, speed, language)
+            if text == "pergunta":
+                second_ready.set()
+
+        def play(path, cancel, started):
+            with open(path, "rb") as handle:
+                text = handle.read().decode()
+            started()
+            self.played.append(text)
+            if text == "operacional":
+                first_started.set()
+                finish.wait(1)
+                interrupted.append(cancel.is_set())
+            return not cancel.is_set()
+
+        self.manager.close()
+        self.manager = AudioCoordinator(synth, play, lambda *args: self.states.append(args),
+                                        lambda *args: self.delivered.append(args))
+        try:
+            self.submit("operacional", priority="operational")
+            self.assertTrue(first_started.wait(1))
+            self.submit("pergunta", priority="requested")
+            self.assertTrue(second_ready.wait(1))
+            self.assertEqual(self.played, ["operacional"])
+        finally:
+            finish.set()
+        self.assertTrue(wait_for(lambda: self.played == ["operacional", "pergunta"]))
+        self.assertEqual(interrupted, [False])
+
+    def test_critical_warning_preempts_operational_playback(self):
         first_started = threading.Event()
         interrupted = threading.Event()
 
@@ -201,7 +261,7 @@ class CoordinatorTests(unittest.TestCase):
                                         lambda *args: self.delivered.append(args))
         self.submit("operacional", priority="operational")
         self.assertTrue(first_started.wait(1))
-        self.submit("pergunta", priority="requested")
+        self.submit("pergunta", priority="critical")
         self.assertTrue(interrupted.wait(1))
         self.assertTrue(wait_for(lambda: "pergunta" in self.played))
 

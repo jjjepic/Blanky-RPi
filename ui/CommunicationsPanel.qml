@@ -173,6 +173,7 @@ Rectangle {
                 ]
 
                 Rectangle {
+                    id: commCard
                     readonly property string communicationStatus: panel.stateFor(modelData.key)
                     Layout.column: (modelData.key === "openai" || modelData.key === "mqtt_phone") ? 1 : 0
                     Layout.row: (modelData.key === "mqtt_phone" || modelData.key === "opcua") ? 1 : 0
@@ -228,6 +229,8 @@ Rectangle {
                                 color: panel.textColor
                                 font.pixelSize: Math.round((panel.compact ? 11 : 13) * panel.readabilityScale)
                                 font.bold: true
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
@@ -235,8 +238,9 @@ Rectangle {
                             }
 
                             Rectangle {
+                                objectName: "commBadge_" + modelData.key
                                 Layout.preferredHeight: panel.compact ? 24 : 28
-                                Layout.preferredWidth: Math.min(panel.compact ? 96 : 112, stateLabel.implicitWidth + (panel.compact ? 18 : 22))
+                                Layout.preferredWidth: Math.min(commCard.width * 0.60, stateLabel.implicitWidth + (panel.compact ? 18 : 22))
                                 radius: 7
                                 color: panel.stateSurfaceColor(communicationStatus)
                                 border.color: panel.stateColor(communicationStatus)
@@ -244,6 +248,7 @@ Rectangle {
 
                                 Label {
                                     id: stateLabel
+                                    objectName: "commBadgeText_" + modelData.key
                                     anchors.centerIn: parent
                                     text: panel.stateGlyph(communicationStatus) + " " + panel.stateText(communicationStatus).toUpperCase()
                                     color: panel.stateColor(communicationStatus)

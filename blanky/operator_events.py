@@ -83,3 +83,14 @@ def summarize_events(events: list[dict]) -> list[dict]:
             first = rows[index]
             rows[index] = {**event, "id": first["id"], "time": first["time"], "source": first["source"]}
     return rows
+
+
+def compact_events(events: list[dict]) -> list[dict]:
+    """Show requests and important PLC changes, not every automatic transition."""
+    return [
+        event for event in summarize_events(events)
+        if event.get("command") != "PLC_STATE"
+        or event.get("reason") == "system_error"
+        or event.get("plc_key") in {"start", "system_error"}
+        or (event.get("plc_key", "").startswith("mode_") and event.get("plc_value") == 1)
+    ]
