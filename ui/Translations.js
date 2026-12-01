@@ -2,6 +2,7 @@
 
 var TEXT = {
     pt: {
+        creatorCredit: "Desenvolvido por {name}",
         communications: "Comunica\u00e7\u00f5es",
         microphone: "Microfone",
         openai: "OpenAI",
@@ -276,6 +277,7 @@ var TEXT = {
         tooltipList: "Abrir lista de comandos"
     },
     en: {
+        creatorCredit: "Developed by {name}",
         communications: "Communications",
         microphone: "Microphone",
         openai: "OpenAI",

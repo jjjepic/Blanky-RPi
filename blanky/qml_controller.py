@@ -804,7 +804,6 @@ class BlankyController(QObject):
         self.languageChanged.emit()
         self.ttsVoiceOptionsChanged.emit()
         self.ttsVoiceChanged.emit()
-        self.commandCatalogChanged.emit()
         self.audioDiagnosticLogTextChanged.emit()
 
         if not self._listening:

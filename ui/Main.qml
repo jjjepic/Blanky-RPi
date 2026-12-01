@@ -1891,6 +1891,16 @@ ApplicationWindow {
                     }
                 }
             }
+
+            Label {
+                objectName: "homeCreatorCredit"
+                Layout.fillWidth: true
+                text: t("creatorCredit", { name: "Jorge Freitas" })
+                color: root.mutedText
+                font.pixelSize: Math.round(14 * root.textScale)
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+            }
         }
     }
 
