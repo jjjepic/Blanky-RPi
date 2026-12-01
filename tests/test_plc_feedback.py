@@ -66,6 +66,7 @@ def make_bridge(opc):
     bridge.enabled = False
     bridge._connected = False
     bridge._last_mqtt_panel_rx = 0.0
+    bridge._echo_suppression = {}
     bridge._broker_host = "localhost"
     bridge._broker_port = 1883
     bridge._topic_prefix = "blanky"
@@ -313,6 +314,43 @@ class PLCBridgeTests(unittest.TestCase):
         self.bridge._on_message(None, None, message)
         self.assertEqual(self.opc.records, [])
 
+    def test_phone_controls_follow_pending_requests_without_changing_monitored_state(self):
+        self.start_manual()
+        published = {}
+        self.bridge._publish = lambda topic, payload, **kw: published.__setitem__(topic, payload)
+
+        self.assertTrue(self.bridge.process_command("MOTOR_1_ON", "pt", source="mqtt_panel")[0])
+        self.assertTrue(self.bridge.process_command("MOTOR_2_ON", "pt", source="mqtt_panel")[0])
+        self.assertEqual((published["controls/motor_1"], published["controls/motor_2"]), (1, 1))
+        self.assertEqual((self.bridge.state["motor_1"], self.bridge.state["motor_2"]), (0, 0))
+
+        self.assertFalse(self.bridge.process_command("MOTOR_1_OFF", "pt", source="mqtt_panel")[0])
+        self.assertEqual(published["controls/motor_1"], 1)
+        self.opc.records[0]["ack_status"] = "timeout"
+        self.opc.write(2)
+        self.opc.received["motor_2_off"] = False
+        self.opc.observe("motor_2_on", record_id=2)
+        self.bridge.get_snapshot()
+        self.assertEqual((published["controls/motor_1"], published["controls/motor_2"]), (0, 1))
+        self.assertEqual((self.bridge.state["motor_1"], self.bridge.state["motor_2"]), (0, 1))
+
+    def test_phone_cylinders_auto_release_without_sending_a_retract_command(self):
+        self.start_manual()
+        published = {}
+        self.bridge._publish = lambda topic, payload, **kw: published.__setitem__(topic, payload)
+        for record_id, letter in enumerate(("c", "d"), 1):
+            key = f"cyl_{letter}"
+            message = types.SimpleNamespace(topic=f"blanky/mqtt_{key}", payload=b"1", retain=False)
+            self.bridge._on_message(None, None, message)
+            self.assertEqual(published[f"controls/{key}"], 1)
+            message.payload = b"0"
+            self.bridge._on_message(None, None, message)
+            self.assertEqual(len(self.opc.records), record_id)
+            self.opc.write(record_id)
+            self.opc.observe(f"{key}_advance_signal", record_id=record_id)
+            self.bridge.get_snapshot()
+            self.assertEqual((self.bridge.state[key], published[f"controls/{key}"]), (1, 0))
+
     def test_disconnect_invalidates_and_reconnect_rebaselines(self):
         self.start_manual()
         self.opc.connected = self.opc.feedback_active = False
@@ -348,7 +386,8 @@ class PLCBridgeTests(unittest.TestCase):
 
     def test_queries_use_feedback_and_never_write(self):
         self.start_manual()
-        self.assertIn("desligada", self.bridge.answer_status_query("QUERY_COMPONENT", "light_green", "pt", "voice"))
+        self.assertEqual(self.bridge.answer_status_query("QUERY_COMPONENT", "light_green", "pt", "voice"),
+                         "Luz verde apagada.")
         self.assertIn("não tem avanço confirmado", self.bridge.answer_status_query("QUERY_COMPONENT", "cyl_c", "pt", "voice"))
         self.assertIn("Não há pedido", self.bridge.answer_status_query("QUERY_COMPONENT", "robot", "pt", "voice"))
         self.assertEqual(self.opc.records, [])

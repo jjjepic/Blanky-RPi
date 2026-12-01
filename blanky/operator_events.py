@@ -1,6 +1,6 @@
 """Operator-facing summaries without changing the technical event history."""
 
-from blanky.command_messages import command_label, cylinder_auto_return_message
+from blanky.command_messages import command_label, component_signal_message, cylinder_auto_return_message
 from blanky.plc_state import command_target
 
 
@@ -21,18 +21,13 @@ def _state_message(key: str, value: int, lang: str) -> str:
     if key in modes:
         return (f"Modo {modes[key][0]} {'ativo' if value else 'inativo'}." if pt else
                 f"{modes[key][1]} mode {'active' if value else 'inactive'}.")
-    if key.startswith("motor_"):
-        return (f"Saída do motor {key[-1]} {'ligada' if value else 'desligada'}." if pt else
-                f"Motor {key[-1]} output {'on' if value else 'off'}.")
+    if key.startswith("motor_") or key in {"light_green", "light_red"}:
+        return component_signal_message(key, value, lang)
     if key.startswith("cyl_"):
         if key in {"cyl_c", "cyl_d"} and value:
             return cylinder_auto_return_message(key[-1].upper(), lang)
         return (f"Cilindro {key[-1].upper()} {'avançado' if value else 'recolhido'}." if pt else
                 f"Cylinder {key[-1].upper()} {'extended' if value else 'retracted'}.")
-    if key in {"light_green", "light_red"}:
-        color = ("verde" if key == "light_green" else "vermelha") if pt else key[6:]
-        return (f"Saída da luz {color} {'ligada' if value else 'desligada'}." if pt else
-                f"{color.capitalize()} light output {'on' if value else 'off'}.")
     if key in {"robot_metal", "robot_nonmetal"}:
         number = 2 if key == "robot_metal" else 3
         return (f"Pedido de recolha {'ativo' if value else 'inativo'} no tapete {number}." if pt else

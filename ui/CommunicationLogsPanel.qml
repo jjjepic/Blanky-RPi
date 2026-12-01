@@ -91,7 +91,8 @@ FloatingPanel {
 
         Label {
             Layout.fillWidth: true
-            text: panel.t("communicationLogCount", { count: panel.rows.length })
+            text: panel.rows.length === 1 ? panel.t("communicationLogSingle")
+                  : panel.t("communicationLogCount", { count: panel.rows.length })
             color: panel.textColor
             font.pixelSize: Math.round(11 * panel.textScale)
             font.bold: true
@@ -118,8 +119,9 @@ FloatingPanel {
 
                 delegate: Rectangle {
                     required property var modelData
+                    readonly property bool voiceRequest: panel.channel === "microphone" && !!modelData.transcript
                     width: history.width - 14
-                    height: entryContent.implicitHeight + 16
+                    height: entryContent.implicitHeight + (voiceRequest ? 24 : 16)
                     radius: 6
                     color: panel.panelColor
                     border.color: panel.borderColor
@@ -130,14 +132,14 @@ FloatingPanel {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
-                        anchors.margins: 8
-                        spacing: 4
+                        anchors.margins: voiceRequest ? 12 : 8
+                        spacing: voiceRequest ? 7 : 4
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
                             Label {
-                                text: modelData.time.replace("T", " ")
+                                text: modelData.time.replace("T", " ").split(".")[0]
                                 color: panel.mutedText
                                 font.pixelSize: Math.round(11 * panel.textScale)
                             }
@@ -163,9 +165,29 @@ FloatingPanel {
 
                         Label {
                             Layout.fillWidth: true
+                            visible: voiceRequest
+                            text: voiceRequest ? "\u201c" + modelData.transcript + "\u201d" : ""
+                            color: panel.textColor
+                            font.pixelSize: Math.round(16 * panel.textScale)
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: voiceRequest && text.length > 0
+                            text: modelData.action || ""
+                            color: panel.textColor
+                            font.pixelSize: Math.round(13 * panel.textScale)
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
                             text: panel.metrics(modelData)
                             visible: text.length > 0
-                            color: panel.textColor
+                            color: voiceRequest ? panel.mutedText : panel.textColor
                             font.pixelSize: Math.round(11 * panel.textScale)
                             wrapMode: Text.Wrap
                         }
@@ -173,7 +195,7 @@ FloatingPanel {
                         Label {
                             Layout.fillWidth: true
                             text: modelData.detail
-                            visible: text.length > 0
+                            visible: !voiceRequest && text.length > 0
                             color: panel.mutedText
                             font.pixelSize: Math.round(11 * panel.textScale)
                             wrapMode: Text.Wrap

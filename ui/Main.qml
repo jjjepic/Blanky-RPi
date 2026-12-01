@@ -1081,8 +1081,8 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
-                            contentWidth: Math.max(width, eventsContent.width + 12)
-                            contentHeight: eventsContent.height
+                            contentWidth: Math.max(width, eventsHistoryLoader.width + 12)
+                            contentHeight: Math.max(height, eventsHistoryLoader.item ? eventsHistoryLoader.item.contentHeight + 8 : 0)
                             flickableDirection: root.tabularEvents ? Flickable.AutoFlickIfNeeded : Flickable.VerticalFlick
                             boundsBehavior: Flickable.StopAtBounds
                             onVisibleChanged: if (visible) eventsAutoscrollTimer.restart()
@@ -1103,20 +1103,43 @@ ApplicationWindow {
                                 onPressedChanged: if (!pressed) eventsScroll.updateFollowTail()
                             }
 
-                            TextEdit {
-                                id: eventsContent
-                                objectName: "eventsHistory"
-                                width: root.tabularEvents ? Math.max(eventsScroll.width - 12, contentWidth + 4) : Math.max(0, eventsScroll.width - 12)
-                                height: Math.max(eventsScroll.height, contentHeight + 6)
-                                text: root.eventViewMode === "technical" ? blanky.monitorEventsRichText
-                                      : root.eventViewMode === "compact" ? blanky.monitorEventsCompact : blanky.monitorEventsSummary
-                                readOnly: true
-                                selectByMouse: true
-                                wrapMode: root.tabularEvents ? TextEdit.NoWrap : TextEdit.Wrap
-                                color: root.textColor
-                                font.family: root.tabularEvents ? "DejaVu Sans Mono" : root.font.family
-                                font.pixelSize: Math.round(12 * root.textScale)
-                                textFormat: TextEdit.RichText
+                            Loader {
+                                id: eventsHistoryLoader
+                                sourceComponent: root.tabularEvents ? tabularEventHistory : simpleEventHistory
+                                onLoaded: eventsAutoscrollTimer.restart()
+                            }
+
+                            Component {
+                                id: simpleEventHistory
+                                TextEdit {
+                                    objectName: "eventsHistory"
+                                    width: Math.max(0, eventsScroll.width - 16)
+                                    height: Math.max(eventsScroll.height, contentHeight + 8)
+                                    text: blanky.monitorEventsSummary
+                                    readOnly: true
+                                    selectByMouse: true
+                                    wrapMode: TextEdit.Wrap
+                                    color: root.textColor
+                                    font.pixelSize: Math.round(16 * root.textScale)
+                                    textFormat: TextEdit.RichText
+                                }
+                            }
+
+                            Component {
+                                id: tabularEventHistory
+                                TextEdit {
+                                    objectName: "eventsHistory"
+                                    width: Math.max(eventsScroll.width - 12, contentWidth + 4)
+                                    height: Math.max(eventsScroll.height, contentHeight + 8)
+                                    text: root.eventViewMode === "technical" ? blanky.monitorEventsRichText : blanky.monitorEventsCompact
+                                    readOnly: true
+                                    selectByMouse: true
+                                    wrapMode: TextEdit.NoWrap
+                                    color: root.textColor
+                                    font.family: "DejaVu Sans Mono"
+                                    font.pixelSize: Math.round(12 * root.textScale)
+                                    textFormat: TextEdit.RichText
+                                }
                             }
                         }
 
@@ -2218,6 +2241,7 @@ ApplicationWindow {
 
     FloatingPanel {
         id: commandsPanel
+        objectName: "commandsPanel"
         width: Math.min(980, Math.max(360, root.width - 24))
         height: Math.min(680, Math.max(360, root.height - 24))
         panelTitle: t("commandListTitle")
@@ -2249,7 +2273,7 @@ ApplicationWindow {
                         ? "Pode utilizar frases naturais para controlar o sistema. A IA interpreta o pedido e executa apenas comandos v\u00e1lidos e permitidos pelas regras de seguran\u00e7a."
                         : "You can use natural phrases to control the system. AI interprets the request and executes only valid commands allowed by safety rules."
                     color: root.textColor
-                    font.pixelSize: 13
+                    font.pixelSize: Math.round(15 * root.textScale)
                 }
             }
 
@@ -2264,7 +2288,7 @@ ApplicationWindow {
                 ScrollBar.vertical.policy: ScrollBar.AlwaysOn
 
                 Column {
-                    width: Math.max(commandHelpScroll.availableWidth - Math.round(12 * root.textScale), 720)
+                    width: Math.max(0, commandHelpScroll.availableWidth - 8)
                     spacing: 16
 
                     Repeater {
@@ -2281,15 +2305,16 @@ ApplicationWindow {
                                 Label {
                                     text: modelData.title
                                     color: root.accentColor
-                                    font.pixelSize: 15
+                                    font.pixelSize: Math.round(18 * root.textScale)
                                     font.bold: true
                                 }
                                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.borderColor }
                             }
 
                             GridLayout {
+                                id: commandHelpGrid
                                 width: parent.width
-                                columns: 2
+                                columns: modelData.commands.length === 1 || width < 650 * root.textScale ? 1 : 2
                                 columnSpacing: 10
                                 rowSpacing: 10
 
@@ -2302,44 +2327,61 @@ ApplicationWindow {
                                         readonly property bool strongHover: hovered && blanky.hoverAnimationsEnabled
                                         readonly property real commandLuminance: 0.2126 * commandColor.r + 0.7152 * commandColor.g + 0.0722 * commandColor.b
                                         readonly property color hoverTextColor: commandLuminance > 0.62 ? "#101010" : "#ffffff"
-                                        Layout.preferredWidth: (parent.width - parent.columnSpacing) / 2
-                                        Layout.preferredHeight: 122
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: (commandHelpGrid.width - (commandHelpGrid.columns - 1) * commandHelpGrid.columnSpacing) / commandHelpGrid.columns
+                                        implicitHeight: commandHelpCardContent.implicitHeight + 28
                                         radius: 11
                                         color: strongHover ? commandColor : (hovered ? Qt.lighter(root.panelAltColor, 1.16) : root.panelAltColor)
-                                        border.color: strongHover ? Qt.lighter(commandColor, 1.12) : root.borderColor
-                                        border.width: strongHover ? 2 : 1
+                                        border.color: activeFocus ? root.accentColor : strongHover ? Qt.lighter(commandColor, 1.12) : root.borderColor
+                                        border.width: activeFocus || strongHover ? 2 : 1
                                         scale: strongHover ? 1.012 : 1.0
                                         z: strongHover ? 1 : 0
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: modelData.title
+                                        Accessible.description: modelData.description + ". " + modelData.examples
+                                        Accessible.onPressAction: root.prepareTextBot(modelData.input)
+                                        Keys.onReturnPressed: root.prepareTextBot(modelData.input)
+                                        Keys.onSpacePressed: root.prepareTextBot(modelData.input)
 
                                         Behavior on color { ColorAnimation { duration: 140 } }
                                         Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
                                         ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: 11
-                                            spacing: 5
+                                            id: commandHelpCardContent
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            anchors.margins: 14
+                                            spacing: 7
 
                                             RowLayout {
                                                 Layout.fillWidth: true
                                                 spacing: 7
-                                                Label { text: modelData.icon; color: strongHover ? hoverTextColor : commandColor; font.pixelSize: 18; font.bold: true }
-                                                Label { text: modelData.title; color: strongHover ? hoverTextColor : root.textColor; font.pixelSize: 14; font.bold: true; Layout.fillWidth: true }
-                                                Label { text: modelData.code; color: strongHover ? hoverTextColor : root.mutedText; font.pixelSize: 9; font.bold: true; elide: Text.ElideLeft }
+                                                Label { text: modelData.icon; color: strongHover ? hoverTextColor : commandColor; font.pixelSize: Math.round(19 * root.textScale); font.bold: true }
+                                                Label { text: modelData.title; color: strongHover ? hoverTextColor : root.textColor; font.pixelSize: Math.round(17 * root.textScale); font.bold: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
                                             }
                                             Label {
                                                 Layout.fillWidth: true
                                                 text: modelData.description
                                                 color: strongHover ? hoverTextColor : root.textColor
-                                                font.pixelSize: 12
-                                                wrapMode: Text.WordWrap
+                                                font.pixelSize: Math.round(14 * root.textScale)
+                                                wrapMode: Text.Wrap
                                             }
                                             Label {
                                                 Layout.fillWidth: true
-                                                Layout.fillHeight: true
                                                 text: (blanky.language === "pt" ? "Exemplos: " : "Examples: ") + modelData.examples
+                                                color: strongHover ? hoverTextColor : root.textColor
+                                                font.bold: true
+                                                font.pixelSize: Math.round(14 * root.textScale)
+                                                wrapMode: Text.Wrap
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.code
                                                 color: strongHover ? hoverTextColor : root.mutedText
-                                                font.pixelSize: 11
-                                                wrapMode: Text.WordWrap
+                                                font.pixelSize: Math.round(11 * root.textScale)
+                                                wrapMode: Text.Wrap
                                             }
                                         }
 

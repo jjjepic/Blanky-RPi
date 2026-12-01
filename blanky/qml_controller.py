@@ -8,6 +8,7 @@ import re
 from datetime import datetime
 
 from PySide6.QtCore import QCoreApplication, QObject, Property, QSettings, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QFont, QFontMetricsF
 
 from blanky.audio_service import (
     apply_audio_input_preset,
@@ -1229,6 +1230,9 @@ class BlankyController(QObject):
 
     @Slot(str, result="QVariantList")
     def communicationLogRows(self, channel: str):
+        return list(reversed(self._communication_log_rows(channel)))
+
+    def _communication_log_rows(self, channel: str):
         lang = self._language
         if channel == "microphone":
             rows = microphone_rows(self._audio_diagnostic_entries[-LOG_LIMIT:], lang)
@@ -1244,7 +1248,7 @@ class BlankyController(QObject):
                             lambda event: operator_message(event, lang) or self._localized_event_detail(event))
         else:
             return []
-        return sorted(rows, key=lambda row: row["time"], reverse=True)[:LOG_LIMIT]
+        return sorted(rows, key=lambda row: row["time"])[-LOG_LIMIT:]
 
     @Slot(str, str, str, result=bool)
     def exportCommunicationLogsTo(self, channel: str, fmt: str, destination: str):
@@ -1253,7 +1257,8 @@ class BlankyController(QObject):
         try:
             columns = log_columns(channel, self._language)
             headers = [label for _, label in columns]
-            rows = [{label: row.get(key) for key, label in columns} for row in self.communicationLogRows(channel)]
+            rows = [{label: row.get(key) for key, label in columns}
+                    for row in self._communication_log_rows(channel)]
             path = self._export_path(destination, f"blanky_comunicacoes_{channel}", fmt)
             if fmt == "csv":
                 with open(path, "w", encoding="utf-8-sig", newline="") as stream:
@@ -1770,7 +1775,8 @@ class BlankyController(QObject):
                 continue
             color = self._event_visual_color(str(event.get("command") or ""), bool(event.get("accepted")))
             time = html.escape(str(event.get("time") or ""))
-            rows.append(f"<p style='margin:0 0 4px 0;color:{color};'>{time} &nbsp; {html.escape(detail)}</p>")
+            rows.append(f"<p style='margin:0 0 6px 0;'><span style='color:{color};'>{time}</span>"
+                        f" &nbsp; {html.escape(detail)}</p>")
         return "".join(rows)
 
     def _event_status_label(self, event: dict) -> str:
@@ -1810,6 +1816,22 @@ class BlankyController(QObject):
 
         return rejection_for_event(event, self._language)
 
+    def _export_event_stage(self, event: dict) -> str:
+        reason = event.get("reason")
+        labels = {
+            "queued": ("Fila", "Queued"), "written": ("Escrita", "Written"),
+            "state_observed": ("Retorno", "Return"), "state_change": ("Retorno", "Return"),
+            "timeout": ("Sem retorno", "Timed out"), "no_fresh_transition": ("Sem retorno", "No return"),
+            "system_error": ("Erro", "Error"), "superseded": ("Substituído", "Superseded"),
+            "superseded_by_stop": ("Substituído", "Superseded"),
+        }
+        if reason in {"write_error", "reset_error", "disconnected", "feedback_lost",
+                      "endpoint_changed", "stale_or_endpoint_changed", "opcua_unavailable"}:
+            label = ("Falha", "Failed")
+        else:
+            label = labels.get(reason, ("OK", "OK") if event.get("accepted") else ("Recusado", "Rejected"))
+        return label[0 if self._language == "pt" else 1]
+
     def _source_label(self, source: str) -> str:
         if self._language == "en":
             labels = {
@@ -1844,7 +1866,7 @@ class BlankyController(QObject):
                     else ("DEFINIÇÃO" if self._language == "pt" else "SETTING") if ev.get("kind") == "setting"
                     else ("RETORNO PLC" if self._language == "pt" else "PLC RETURN") if ev.get("command") == "PLC_STATE"
                     else str(ev.get("command") or "")),
-                "Estado" if self._language == "pt" else "State": self._event_status_label(ev),
+                "Estado" if self._language == "pt" else "State": self._export_event_stage(ev),
                 "Descri\u00e7\u00e3o" if self._language == "pt" else "Description": self._localized_event_detail(ev),
             })
         return rows
@@ -1936,11 +1958,6 @@ class BlankyController(QObject):
             .replace(b")", b"\\)")
         )
 
-    @staticmethod
-    def _pdf_shorten(value, limit: int) -> str:
-        text = str(value or "")
-        return text if len(text) <= limit else text[: max(1, limit - 1)] + "…"
-
     def _write_events_pdf(
         self,
         path: str,
@@ -1953,15 +1970,43 @@ class BlankyController(QObject):
         """Create a self-contained, cross-platform PDF report without external tools."""
         page_width, page_height = 842, 595  # A4 landscape in PDF points.
         margin = 32
-        audio_report = log_note is None and len(headers) == 7
         if log_note is not None:
             widths = [132, 118, 112, *([66] * (len(headers) - 4))]
-            widths.append(page_width - 2 * margin - sum(widths))
-            columns = [margin + sum(widths[:index]) for index in range(len(widths))]
+        elif len(headers) == 6:
+            widths = [40, 66, 88, 153, 99]
         else:
-            columns = [32, 68, 128, 190, 420, 538, 600] if audio_report else [32, 80, 148, 236, 390, 448]
-        short_limits = [5, 8, 13, 20, 8]
+            widths = [38, 57, 65, 165, 111, 63]
+            if len(headers) == 9:
+                widths.extend([62, 151])
+        widths.append(page_width - 2 * margin - sum(widths))
+        columns = [margin + sum(widths[:index]) for index in range(len(widths))]
         pages: list[bytes] = []
+        row_font = QFont()
+        row_font.setFamilies(["Arial", "Liberation Sans", "Helvetica"])
+        row_font.setPixelSize(90)
+        metrics = QFontMetricsF(row_font)
+
+        def wrap_cell(value: str, width: float) -> list[str]:
+            # Measure at 10x with a safety margin for the PDF viewer's Helvetica substitute.
+            limit = (width - 10) * 8
+            lines, current = [], ""
+            for word in value.split():
+                candidate = f"{current} {word}" if current else word
+                if metrics.horizontalAdvance(candidate) <= limit:
+                    current = candidate
+                    continue
+                if current:
+                    lines.append(current)
+                while metrics.horizontalAdvance(word) > limit:
+                    end = 1
+                    while end < len(word) and metrics.horizontalAdvance(word[:end + 1]) <= limit:
+                        end += 1
+                    lines.append(word[:end])
+                    word = word[end:]
+                current = word
+            if current:
+                lines.append(current)
+            return lines
 
         def add_text(commands: list[bytes], x: float, y: float, value, *, size=9, bold=False, color=(0.1, 0.18, 0.25)):
             font = b"F2" if bold else b"F1"
@@ -2012,45 +2057,30 @@ class BlankyController(QObject):
 
         page_number = 1
         commands, y = new_page(page_number)
+        page_top = y
+        bottom = margin + 14
         for row in rows:
             values = [str(row[header]) if row.get(header) is not None else "" for header in headers]
             if log_note is not None:
                 values[0] = values[0].replace("T", " ", 1)
-            if audio_report or log_note is not None:
-                limits = [max(5, (width - 8) // 5) for width in widths] if log_note is not None else [5, 8, 8, 28, 16, 8, 8]
-                wrapped_values = [
-                    textwrap.wrap(value, width=limit, break_long_words=log_note is not None, break_on_hyphens=False) or [""]
-                    for value, limit in zip(values, limits)
-                ]
-                line_count = max(len(lines) for lines in wrapped_values)
-                row_height = max(22, (line_count - 1) * 11 + 22)
-                if y - row_height - 10 < margin + 18:
-                    pages.append(b"".join(commands))
-                    page_number += 1
-                    commands, y = new_page(page_number)
-
-                for index, lines in enumerate(wrapped_values):
-                    for line_index, line in enumerate(lines):
-                        add_text(commands, columns[index], y - line_index * 11, line, size=8)
-                y -= row_height
-                add_rule(commands, y + 3, subtle=True)
-                y -= 10
-                continue
-
-            detail_lines = textwrap.wrap(values[-1], width=70, break_long_words=False, break_on_hyphens=False) or [""]
-            row_height = max(22, (len(detail_lines) - 1) * 11 + 22)
-            if y - row_height - 10 < margin + 18:
+            wrapped = [wrap_cell(value, width) for value, width in zip(values, widths)]
+            line_count = max(1, *(len(lines) for lines in wrapped))
+            needed = (line_count - 1) * 12
+            if y - needed < bottom <= page_top - needed:
                 pages.append(b"".join(commands))
                 page_number += 1
                 commands, y = new_page(page_number)
-
-            for index in range(5):
-                add_text(commands, columns[index], y, self._pdf_shorten(values[index], short_limits[index]), size=8)
-            for line_index, line in enumerate(detail_lines):
-                add_text(commands, columns[5], y - line_index * 11, line, size=8)
-            y -= row_height
+            for line_index in range(line_count):
+                if y < bottom:
+                    pages.append(b"".join(commands))
+                    page_number += 1
+                    commands, y = new_page(page_number)
+                for index, lines in enumerate(wrapped):
+                    if line_index < len(lines):
+                        add_text(commands, columns[index], y, lines[line_index], size=9)
+                y -= 12
             add_rule(commands, y + 3, subtle=True)
-            y -= 10
+            y -= 7
 
         pages.append(b"".join(commands))
 

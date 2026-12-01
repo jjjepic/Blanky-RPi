@@ -177,6 +177,10 @@ Rectangle {
                     id: commCard
                     objectName: "communicationCard_" + modelData.key
                     readonly property string communicationStatus: panel.stateFor(modelData.key)
+                    readonly property color stateAccent: panel.stateColor(communicationStatus)
+                    readonly property bool strongHover: cardMouse.containsMouse && panel.controller && panel.controller.hoverAnimationsEnabled
+                    readonly property real hoverLuminance: 0.2126 * stateAccent.r + 0.7152 * stateAccent.g + 0.0722 * stateAccent.b
+                    readonly property color hoverText: hoverLuminance > 0.62 ? "#101010" : "#ffffff"
                     Layout.column: (modelData.key === "openai" || modelData.key === "mqtt_phone") ? 1 : 0
                     Layout.row: (modelData.key === "mqtt_phone" || modelData.key === "opcua") ? 1 : 0
                     Layout.fillWidth: true
@@ -184,9 +188,9 @@ Rectangle {
                     Layout.preferredHeight: panel.compact ? 62 : 70
                     Layout.minimumHeight: panel.compact ? 58 : 66
                     radius: 9
-                    color: cardMouse.containsMouse ? panel.panelColor : panel.panelAltColor
-                    border.color: activeFocus ? panel.accentColor : panel.stateColor(communicationStatus)
-                    border.width: activeFocus ? 2 : 1
+                    color: strongHover ? stateAccent : (cardMouse.containsMouse ? panel.panelColor : panel.panelAltColor)
+                    border.color: activeFocus ? panel.accentColor : strongHover ? Qt.lighter(stateAccent, 1.12) : stateAccent
+                    border.width: activeFocus || strongHover ? 2 : 1
                     activeFocusOnTab: true
                     Accessible.role: Accessible.Button
                     Accessible.name: modelData.label + " · " + panel.stateText(communicationStatus)
@@ -194,6 +198,7 @@ Rectangle {
                     Accessible.onPressAction: panel.logsRequested(modelData.key)
                     Keys.onReturnPressed: panel.logsRequested(modelData.key)
                     Keys.onSpacePressed: panel.logsRequested(modelData.key)
+                    Behavior on color { ColorAnimation { duration: 140 } }
 
                     ColumnLayout {
                         anchors.fill: parent
@@ -235,7 +240,7 @@ Rectangle {
 
                             Label {
                                 text: modelData.label.toUpperCase()
-                                color: panel.textColor
+                                color: commCard.strongHover ? commCard.hoverText : panel.textColor
                                 font.pixelSize: Math.round((panel.compact ? 11 : 13) * panel.readabilityScale)
                                 font.bold: true
                                 wrapMode: Text.WordWrap
@@ -278,31 +283,21 @@ Rectangle {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 1
-                            color: panel.stateColor(communicationStatus)
+                            color: commCard.strongHover ? commCard.hoverText : commCard.stateAccent
                             opacity: panel.dark ? 0.72 : 0.58
                         }
 
-                        RowLayout {
+                        Label {
+                            text: panel.detailFor(modelData.key)
+                            color: commCard.strongHover ? commCard.hoverText : panel.mutedText
+                            font.pixelSize: Math.round((panel.compact ? 11 : 12) * panel.readabilityScale)
+                            font.bold: true
+                            elide: Text.ElideRight
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            spacing: 4
-                            Label {
-                                text: panel.detailFor(modelData.key)
-                                color: panel.mutedText
-                                font.pixelSize: Math.round((panel.compact ? 11 : 12) * panel.readabilityScale)
-                                font.bold: true
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                Layout.minimumWidth: 0
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                            Label {
-                                text: "\u2261"
-                                color: cardMouse.containsMouse ? panel.textColor : panel.mutedText
-                                font.pixelSize: Math.round(13 * panel.readabilityScale)
-                            }
+                            Layout.minimumWidth: 0
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
                         }
                     }
 

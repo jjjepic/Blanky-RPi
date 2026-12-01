@@ -4,6 +4,8 @@ import threading
 from collections import deque
 from datetime import datetime
 
+from blanky.command_messages import command_label
+
 
 LOG_LIMIT = 500
 CHANNELS = ("microphone", "openai", "opcua", "mqtt_phone")
@@ -118,6 +120,8 @@ def microphone_rows(records, lang):
         status = {"ERROR": "failed", "REJECT": "rejected", "OK": "accepted"}.get(result, "captured")
         operation = _label(lang, "Interação por voz", "Voice interaction")
         detail = []
+        transcript = ""
+        action = ""
         if row.get("end") in {"audio_error", "stale"}:
             is_synthesis = str(row.get("text", "")).startswith("TTS:")
             operation = (_label(lang, "Síntese de voz", "Speech synthesis") if is_synthesis
@@ -132,9 +136,13 @@ def microphone_rows(records, lang):
         elif result == "ERROR":
             detail.append(_label(lang, "Falha na interação por voz.", "Voice interaction failed."))
         elif row.get("text"):
-            detail.append(f"{_label(lang, 'Transcrição', 'Transcript')}: {row['text']}")
+            transcript = row["text"]
+            detail.append(f"{_label(lang, 'Transcrição', 'Transcript')}: {transcript}")
         if row.get("command") not in {None, "", "--"}:
             detail.append(f"{_label(lang, 'Comando', 'Command')}: {row['command']}")
+            if transcript:
+                action = command_label(row["command"], lang)
+                action = action[:1].upper() + action[1:]
         if row.get("stt"):
             detail.append(f"STT: {round(row['stt'] * 1000)} ms")
         interpretation = row.get("interpretation")
@@ -155,7 +163,7 @@ def microphone_rows(records, lang):
         rows.append(dict(time=row.get("timestamp", row.get("time", "")), operation=operation, status=status_label(status, lang),
                          capture_ms=round(row["capture"] * 1000) if row.get("capture") else None,
                          duration_ms=round(row["duration"] * 1000) if row.get("duration") else None,
-                         detail=" · ".join(detail)))
+                         detail=" · ".join(detail), transcript=transcript, action=action))
     return rows
 
 

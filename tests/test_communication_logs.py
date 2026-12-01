@@ -30,6 +30,7 @@ class CommunicationLogTests(unittest.TestCase):
         self.assertIsNone(rows[0]["capture_ms"])
         self.assertEqual(rows[1]["capture_ms"], 1500)
         self.assertEqual(rows[1]["status"], "Pedido aceite")
+        self.assertEqual(rows[1]["transcript"], "Liga a luz")
 
     def test_mqtt_does_not_treat_a_successful_write_as_confirmation(self):
         rows = mqtt_rows([], [{"command": "START", "time": "10:00:00", "reason": "written", "accepted": True}],

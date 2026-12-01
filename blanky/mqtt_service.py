@@ -18,8 +18,10 @@ from blanky.config import (
 )
 from blanky.mqtt_topics import (
     COMMAND_TO_TOPIC,
+    PHONE_MOMENTARY_TOPICS,
     command_for_topic_payload,
     command_outbound_payload,
+    payload_to_bool,
     should_use_pulse,
 )
 from blanky.opcua_service import get_opcua_bridge
@@ -244,6 +246,11 @@ class MQTTBridge:
         payload = msg.payload.decode("utf-8", errors="ignore").strip()
         if self._is_suppressed_echo(topic, payload):
             return
+        if topic_suffix in PHONE_MOMENTARY_TOPICS and payload_to_bool(payload) is False:
+            # A switch release is not a request to retract a cylinder.
+            with self._lock:
+                self._publish_phone_control(PHONE_MOMENTARY_TOPICS[topic_suffix])
+            return
         command = command_for_topic_payload(topic_suffix, payload)
         if not command:
             return
@@ -275,10 +282,23 @@ class MQTTBridge:
         self.client.publish(topic, payload_str, qos=1, retain=retain)
         if topic_suffix.startswith("state/"):
             key = topic_suffix.removeprefix("state/")
+            self._publish_phone_control(key)
             for monitor_suffix, monitor_payload in state_monitor_updates(
                 self.state, key, local=self.state_quality.get(key) == "local"
             ).items():
                 self._publish(monitor_suffix, monitor_payload)
+
+    def _publish_phone_control(self, key: str):
+        if key == "system_error":
+            return
+        pending = self._pending_commands.get(key)
+        if pending is not None:
+            value = pending["target"]
+        elif key in PHONE_MOMENTARY_TOPICS.values() and self._control_mode == "plc":
+            value = 0  # Ready for a new press, not evidence of physical retraction.
+        else:
+            value = self.state.get(key)
+        self._publish(f"controls/{key}", "unknown" if value is None else value)
 
     def _publish_offline(self, client):
         if not self._connected:
@@ -456,6 +476,7 @@ class MQTTBridge:
                                     detail_pt=plc_observation_message(pending["command"], "pt"),
                                     detail_en=plc_observation_message(pending["command"], "en"), request_id=pending["record_id"])
                     del self._pending_commands[key]
+                    self._publish_phone_control(key)
                 elif status in {"timeout", "write_error", "reset_error", "disconnected", "endpoint_changed", "feedback_lost", "stale_or_endpoint_changed", "superseded", "superseded_by_stop", "no_fresh_transition"}:
                     detail = ("Não foi possível confirmar o pedido pelo estado do PLC."
                               if self._ui_lang == "pt" else "The request could not be confirmed by the PLC state.")
@@ -463,6 +484,7 @@ class MQTTBridge:
                                     detail_pt="Não foi possível confirmar o pedido pelo estado do PLC.",
                                     detail_en="The request could not be confirmed by the PLC state.", request_id=pending["record_id"])
                     del self._pending_commands[key]
+                    self._publish_phone_control(key)
 
     def pending_snapshot(self) -> dict[str, dict]:
         self._synchronize_plc()
@@ -607,6 +629,8 @@ class MQTTBridge:
                 msg = rejection_message(reason, lang, command)
                 self._publish_rejected(command, reason)
                 self._add_event(command=command, source=source, accepted=False, detail=msg, reason=reason)
+                if source == "mqtt_panel" and target:
+                    self._publish_phone_control(target[0])
                 return False, msg
 
             record_id = self._opcua.enqueue_command(command, source=source)
@@ -615,6 +639,8 @@ class MQTTBridge:
                 msg = rejection_message(reason, lang, command)
                 self._publish_rejected(command, reason)
                 self._add_event(command=command, source=source, accepted=False, detail=msg, reason=reason)
+                if source == "mqtt_panel":
+                    self._publish_phone_control(target[0])
                 return False, msg
             key, value = target
             if self._control_mode == "test":
@@ -641,7 +667,9 @@ class MQTTBridge:
                 "command": command, "target": value, "record_id": record_id or 0,
                 "source": source, "stage": "queued", "created_at": time.monotonic(),
             }
-            self._emit_for_command(command, emit_pulse)
+            self._publish_phone_control(key)
+            if source != "mqtt_panel":
+                self._emit_for_command(command, emit_pulse)
             self._add_event(
                 command=command, source=source, accepted=True,
                 detail=self._response_for_command(command, lang), reason="queued", request_id=record_id,

@@ -1,6 +1,6 @@
 """Short, read-only status answers for speech and text interaction."""
 
-from blanky.command_messages import command_label
+from blanky.command_messages import command_label, component_signal_message
 
 
 def _say(lang: str, pt: str, en: str) -> str:
@@ -21,9 +21,10 @@ def _component(component: str, state: dict, health: dict, lang: str) -> str:
     if component == "robot":
         return _group_parts("robot", "", lang, state, health)["detail"]
     value = state.get(component)
+    if value is not None and (component.startswith("motor_") or component in {"light_green", "light_red"}):
+        return component_signal_message(component, value, lang)
     if component.startswith("motor_"):
-        label = _say(lang, f"A saída lógica do motor {component[-1]}", f"The logical output for motor {component[-1]}")
-        on, off = _say(lang, "ligada", "on"), _say(lang, "desligada", "off")
+        label = _say(lang, f"O motor {component[-1]}", f"Motor {component[-1]}")
     elif component.startswith("cyl_"):
         letter = component[-1].upper()
         label = _say(lang, f"O cilindro {letter}", f"Cylinder {letter}")
@@ -32,14 +33,14 @@ def _component(component: str, state: dict, health: dict, lang: str) -> str:
             on, off = _say(lang, "avançado", "extended"), _say(lang, "recolhido", "retracted")
     else:
         color = component.removeprefix("light_")
-        label = _say(lang, f"A saída lógica da luz {'verde' if color == 'green' else 'vermelha'}",
-                     f"The logical output for the {'green' if color == 'green' else 'red'} light")
-        on, off = _say(lang, "ligada", "on"), _say(lang, "desligada", "off")
+        label = _say(lang, f"A luz {'verde' if color == 'green' else 'vermelha'}",
+                     f"The {'green' if color == 'green' else 'red'} light")
     if value is None:
         if component in {"cyl_c", "cyl_d"} and health.get("opcua_feedback_active"):
             return _say(lang, f"{label} não tem avanço confirmado. Não consigo confirmar o recuo.",
                         f"{label} has no confirmed extension. I cannot confirm retraction.")
-        return _say(lang, f"Não consigo confirmar o estado atual de {label.lower()}.",
+        article = "da" if label.startswith("A ") else "do"
+        return _say(lang, f"Não consigo confirmar o estado atual {article} {label[2:].lower()}.",
                     f"I cannot confirm the current state of {label.lower()}.")
     return f"{label} {'encontra-se' if lang == 'pt' else 'is'} {on if value else off}."
 
@@ -95,8 +96,7 @@ def _group_parts(target: str, value: str, lang: str, state: dict, health: dict |
             elif key.startswith("light_"):
                 status = _say(lang, "acesa" if state[key] else "apagada", "on" if state[key] else "off")
             else:
-                status = _say(lang, "saída ligada" if state[key] else "saída desligada",
-                              "output on" if state[key] else "output off")
+                status = _say(lang, "ligado" if state[key] else "desligado", "on" if state[key] else "off")
             parts.append(f"{label}: {status}")
     message = "; ".join(parts) + "." if parts else _say(
         lang, "Nenhum estado local corresponde à pergunta." if health and health.get("control_mode") == "test" else "Nenhum estado confirmado corresponde à pergunta.",

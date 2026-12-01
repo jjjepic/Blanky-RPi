@@ -120,6 +120,7 @@ class MonitorBridgeTests(unittest.TestCase):
         bridge._last_mqtt_panel_rx = 0.0
         bridge._last_monitor_sync = float("-inf")
         bridge._control_mode = "plc"
+        bridge._pending_commands = {}
         bridge._test_pulses = {}
         bridge._opcua = types.SimpleNamespace(health=lambda: {"connected": False}, enqueue_command=lambda *a, **k: None)
         bridge.state = _state()

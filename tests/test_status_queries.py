@@ -275,15 +275,15 @@ class QueryBridgeTests(unittest.TestCase):
     def test_group_query_has_short_speech_and_detailed_provenance(self):
         self.bridge.state["motor_2"] = 1
         parts = self.bridge.answer_status_query_parts("QUERY_COMPONENT_GROUP", "motors", "pt", "voice", "on")
-        self.assertIn("motor 2: saída ligada", parts["speech"])
+        self.assertIn("motor 2: ligado", parts["speech"])
         self.assertLessEqual(len(parts["speech"].split()), 12)
         self.assertEqual(self.writes, [])
         self.assertEqual(self.bridge._events[-1]["kind"], "query")
         self.assertEqual(self.bridge._events[-1]["source"], "voice")
         unfiltered = self.bridge.answer_status_query_parts("QUERY_COMPONENT_GROUP", "motors", "pt", "text")
-        self.assertIn("motor 1: saída desligada", unfiltered["speech"].lower())
-        self.assertIn("motor 2: saída ligada", unfiltered["speech"].lower())
-        self.assertIn("motor 3: saída desligada", unfiltered["speech"].lower())
+        self.assertIn("motor 1: desligado", unfiltered["speech"].lower())
+        self.assertIn("motor 2: ligado", unfiltered["speech"].lower())
+        self.assertIn("motor 3: desligado", unfiltered["speech"].lower())
         self.bridge.state["cyl_a"] = 1
         active = self.bridge.answer_status_query_parts("QUERY_ACTIVE", "", "pt", "text")
         self.assertIn("cilindro A", active["detail"])

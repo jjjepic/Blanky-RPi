@@ -146,6 +146,17 @@ def cylinder_auto_return_message(letter: str, lang: str) -> str:
     return f"Cylinder {letter}: extension detected; automatic retraction not confirmed."
 
 
+def component_signal_message(key: str, value: int, lang: str) -> str:
+    if key.startswith("motor_"):
+        if lang == "pt":
+            return f"Motor {key[-1]} {'ligado' if value else 'desligado'}."
+        return f"Motor {key[-1]} {'on' if value else 'off'}."
+    green = key == "light_green"
+    if lang == "pt":
+        return f"Luz {'verde' if green else 'vermelha'} {'acesa' if value else 'apagada'}."
+    return f"{'Green' if green else 'Red'} light {'on' if value else 'off'}."
+
+
 def plc_observation_message(command: str, lang: str) -> str:
     """Describe an observed return after a request without claiming causality."""
     fixed = {
@@ -155,10 +166,6 @@ def plc_observation_message(command: str, lang: str) -> str:
         "MODE_IDEAL": ("O PLC comunica o modo ideal ativo.", "The PLC reports ideal mode active."),
         "MODE_MANUAL": ("O PLC comunica o modo manual ativo.", "The PLC reports manual mode active."),
         "MODE_UNSPEC": ("O PLC comunica mudança de modo.", "The PLC reports mode change."),
-        "GREEN_ON": ("A saída lógica da luz verde está ligada.", "The green light's logical output is on."),
-        "GREEN_OFF": ("A saída lógica da luz verde está desligada.", "The green light's logical output is off."),
-        "RED_ON": ("A saída lógica da luz vermelha está ligada.", "The red light's logical output is on."),
-        "RED_OFF": ("A saída lógica da luz vermelha está desligada.", "The red light's logical output is off."),
         "ROBOT_TO_METAL": ("O PLC comunica pedido de recolha no Tapete 2, não execução do robô.",
                            "The PLC reports a pickup request on Conveyor 2, not robot execution."),
         "ROBOT_TO_NONMETAL": ("O PLC comunica pedido de recolha no Tapete 3, não execução do robô.",
@@ -166,11 +173,14 @@ def plc_observation_message(command: str, lang: str) -> str:
     }
     if command in fixed:
         return fixed[command][0 if lang == "pt" else 1]
+    light = re.fullmatch(r"(GREEN|RED)_(ON|OFF)", command)
+    if light:
+        color, action = light.groups()
+        return component_signal_message(f"light_{color.lower()}", action == "ON", lang)
     motor = re.fullmatch(r"MOTOR_([123])_(ON|OFF)", command)
     if motor:
         number, action = motor.groups()
-        return (f"A saída lógica do motor {number} está {'ligada' if action == 'ON' else 'desligada'}."
-                if lang == "pt" else f"Motor {number}'s logical output is {'on' if action == 'ON' else 'off'}.")
+        return component_signal_message(f"motor_{number}", action == "ON", lang)
     cylinder = re.fullmatch(r"CYL_([ABCD])_(EXTEND|RETRACT)", command)
     if cylinder:
         letter, action = cylinder.groups()
@@ -182,6 +192,8 @@ def plc_observation_message(command: str, lang: str) -> str:
 
 
 def plc_change_message(key: str, value: int, lang: str) -> str:
+    if key.startswith("motor_") or key in {"light_green", "light_red"}:
+        return component_signal_message(key, value, lang)
     if key in {"cyl_c", "cyl_d"} and value:
         return cylinder_auto_return_message(key[-1].upper(), lang)
     if key == "system_error" and value:

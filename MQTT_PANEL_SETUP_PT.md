@@ -55,8 +55,8 @@ Configure cada um como switch. O payload `1` liga/avança e `0` desliga/recua.
 | Motor 3 | `blanky/mqtt_motor_3` | Ligar | Desligar |
 | Cilindro A | `blanky/mqtt_cyl_a` | Avançar | Recuar |
 | Cilindro B | `blanky/mqtt_cyl_b` | Avançar | Recuar |
-| Cilindro C | `blanky/mqtt_cyl_c` | Pedir avanço | Recusado nesta versão |
-| Cilindro D | `blanky/mqtt_cyl_d` | Pedir avanço | Recusado nesta versão |
+| Cilindro C | `blanky/mqtt_cyl_c` | Pedir avanço | Ignorado; não pede recuo |
+| Cilindro D | `blanky/mqtt_cyl_d` | Pedir avanço | Ignorado; não pede recuo |
 | Luz verde | `blanky/mqtt_green` | Ligar | Desligar |
 | Luz vermelha | `blanky/mqtt_red` | Ligar | Desligar |
 
@@ -134,7 +134,9 @@ Para além dos valores retidos de `state/*` e `monitor/*`, podes configurar **um
 
 Mantém **Retain desativado** no pedido, se a app disponibilizar essa opção. Sem prefixo no dashboard, usa `blanky/monitor/sync` e `blanky/monitor/availability`. O Blanky responde nos tópicos existentes: republica `state/*`, `state_quality/*`, textos de estado e saúde. O pedido não aciona nada nem altera o estado; nunca publiques em `monitor/availability` ou em tópicos de comando para sincronizar. Nos painéis de leitura, subscreve `state/*` ou `monitor/*`, não `mqtt_*` (tópicos de comando).
 
-Os tópicos `state/*` e `monitor/*` representam o estado interno do Blanky. A ligação OPC UA e o feedback indicam comunicação, **não confirmam individualmente a posição física de cada atuador**. Os sensores/estados recebidos do PLC ainda não são publicados em MQTT como estados físicos por componente.
+Para sincronizar a posição visual de um interruptor, mantém o tópico de publicação `mqtt_*` com **Retain desativado**. Se o widget permitir um tópico de leitura separado, subscreve `controls/<componente>`: por exemplo, publica para `blanky/mqtt_motor_1` e lê de `blanky/controls/motor_1`. O tópico de leitura mostra o alvo enquanto o pedido está pendente. Se o pedido falhar, volta ao estado conhecido. Os indicadores do processo devem continuar a ler `state/*` e `monitor/*`, que não apresentam o alvo como estado confirmado.
+
+Para C e D, `controls/cyl_c` e `controls/cyl_d` regressam a `0` quando termina a espera pelo retorno, sem enviar um recuo ao PLC. Se o widget tiver um único tópico para envio e leitura, usa um botão momentâneo que publique `1` em `mqtt_cyl_c` ou `mqtt_cyl_d`, em vez de um interruptor de duas posições. A reposição visual não confirma a posição física.
 
 `monitor/last_event_status` é independente do idioma e acompanha `monitor/pt/last_message`. Configure ambos os widgets apenas para subscrição, sem publicar nesses tópicos.
 

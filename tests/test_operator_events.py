@@ -31,7 +31,7 @@ class OperatorEventTests(unittest.TestCase):
         rows = summarize_events(history)
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["time"], rows[0]["source"]), (queued["time"], "button"))
-        self.assertEqual(operator_message(rows[0], "pt"), "Saída do motor 1 desligada.")
+        self.assertEqual(operator_message(rows[0], "pt"), "Motor 1 desligado.")
         self.assertEqual([item["reason"] for item in history], ["queued", "written", "state_change", "state_observed"])
 
     def test_timeout_does_not_consume_later_plc_change_or_new_request(self):
@@ -41,7 +41,7 @@ class OperatorEventTests(unittest.TestCase):
         rows = summarize_events(history)
         self.assertEqual([item["reason"] for item in rows], ["timeout", "state_change", "queued"])
         self.assertEqual(operator_message(rows[0], "pt"), "Sem confirmação: desligar o motor 1.")
-        self.assertEqual(operator_message(rows[1], "en"), "Motor 1 output off.")
+        self.assertEqual(operator_message(rows[1], "en"), "Motor 1 off.")
 
     def test_no_physical_claim_for_robot_or_failed_write(self):
         robot = event(1, "state_observed", command="ROBOT_TO_METAL")

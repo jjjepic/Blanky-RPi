@@ -55,8 +55,8 @@ Configure each item as a switch. Payload `1` turns on/extends, and `0` turns off
 | Motor 3 | `blanky/mqtt_motor_3` | Turn on | Turn off |
 | Cylinder A | `blanky/mqtt_cyl_a` | Extend | Retract |
 | Cylinder B | `blanky/mqtt_cyl_b` | Extend | Retract |
-| Cylinder C | `blanky/mqtt_cyl_c` | Request extension | Rejected in this version |
-| Cylinder D | `blanky/mqtt_cyl_d` | Request extension | Rejected in this version |
+| Cylinder C | `blanky/mqtt_cyl_c` | Request extension | Ignored; does not request retraction |
+| Cylinder D | `blanky/mqtt_cyl_d` | Request extension | Ignored; does not request retraction |
 | Green light | `blanky/mqtt_green` | Turn on | Turn off |
 | Red light | `blanky/mqtt_red` | Turn on | Turn off |
 
@@ -120,7 +120,9 @@ Set the dashboard prefix to `blanky` and enter only the suffix below in Topic, f
 
 Portuguese equivalents are available under `monitor/pt/...`. All `monitor/*` topics are retained once first published. Use text, symbols and position in addition to color; do not rely only on red/green for critical states. **Do not use Node Status** with `monitor/availability`: the app version that requires a `Payload sync request` publishes a request, but Blanky does not implement that request/response protocol. Never publish to this topic, as doing so may overwrite its retained value. A subscribe-only Multi-State Indicator shows **Blanky's presence on the broker**, not that the system has started or that the PLC is connected. A clean exit publishes `offline`, and the Last Will publishes it after an unexpected disconnect; the broker may take some time to detect a lost connection. Disregard retained state values while availability is `offline`.
 
-`state/*` and `monitor/*` represent Blanky's internal state. The OPC UA connection and feedback indicate communication; they **do not individually confirm the physical position of each actuator**. PLC sensor/receive data is not yet published as per-component physical state over MQTT.
+If the switch widget supports a separate read topic, publish to `mqtt_*` with **Retain off** and subscribe to `controls/<component>`. For example, publish to `blanky/mqtt_motor_1` and read `blanky/controls/motor_1`. The control shows the requested value while the request is pending and reverts to the known state on failure. Process indicators still use `state/*` or `monitor/*`, not the requested value.
+
+`controls/cyl_c` and `controls/cyl_d` reset to `0` once the wait for feedback ends, without sending a retract command. If the widget has only one topic for both directions, use a momentary button that sends `1` to `mqtt_cyl_c` or `mqtt_cyl_d`. A visual reset is not proof of physical retraction.
 
 `monitor/last_event_status` is language-independent and accompanies `monitor/en/last_message`. Configure both widgets as subscribe-only; do not publish to these topics.
 
