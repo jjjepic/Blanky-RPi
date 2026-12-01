@@ -53,7 +53,9 @@ from blanky.color_vision_profiles import get_profile_tokens
 from blanky.command_messages import plc_observation_message, rejection_for_event, rejection_message
 from blanky.audio_coordinator import AudioCoordinator
 from blanky.audio_messages import command_group_key, operational_speech
-from blanky.operator_events import compact_events, event_color_command, operator_message, pending_message, summarize_events
+from blanky.operator_events import (
+    compact_events, event_color_command, operator_event_rows, operator_message, pending_message, summarize_events,
+)
 from blanky.preference_intents import handle_preference
 from blanky.event_columns import DESCRIPTION_WIDTH, event_divider, event_header, event_prefix
 
@@ -1752,7 +1754,7 @@ class BlankyController(QObject):
                        else str(ev.get("command") or ""))
             is_previous_session = int(ev.get("generation", 0) or 0) < current_generation
             color = "#6d8290" if is_previous_session else self._event_visual_color(event_color_command(ev), bool(ev.get("accepted")))
-            detail = self._localized_event_detail(ev)
+            detail = self._detailed_event_detail(ev)
             if compact:
                 detail_lines = [" ".join((operator_message(ev, self._language) or detail).split())]
             else:
@@ -1773,7 +1775,7 @@ class BlankyController(QObject):
 
     def _build_monitor_events_summary(self, snapshot: dict) -> str:
         rows = []
-        for event in summarize_events(snapshot.get("events", [])):
+        for event in operator_event_rows(snapshot.get("events", [])):
             detail = operator_message(event, self._language) or self._localized_event_detail(event)
             if not detail:
                 continue
@@ -1819,6 +1821,13 @@ class BlankyController(QObject):
             return response if response != command else original
 
         return rejection_for_event(event, self._language)
+
+    def _detailed_event_detail(self, event: dict) -> str:
+        if event.get("reason") == "state_observed":
+            detail = operator_message(event, self._language)
+            if detail:
+                return detail
+        return self._localized_event_detail(event)
 
     def _export_event_stage(self, event: dict) -> str:
         reason = event.get("reason")
@@ -1871,7 +1880,7 @@ class BlankyController(QObject):
                     else ("RETORNO PLC" if self._language == "pt" else "PLC RETURN") if ev.get("command") == "PLC_STATE"
                     else str(ev.get("command") or "")),
                 "Estado" if self._language == "pt" else "State": self._export_event_stage(ev),
-                "Descri\u00e7\u00e3o" if self._language == "pt" else "Description": self._localized_event_detail(ev),
+                "Descri\u00e7\u00e3o" if self._language == "pt" else "Description": self._detailed_event_detail(ev),
             })
         return rows
 

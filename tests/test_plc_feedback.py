@@ -332,6 +332,21 @@ class PLCBridgeTests(unittest.TestCase):
         self.assertIsNone(snapshot["state"]["cyl_c"])
         self.assertEqual(snapshot["events"][-1]["reason"], "state_observed")
 
+    def test_red_light_observations_record_when_the_system_is_confirmed_stopped(self):
+        self.bridge.get_snapshot()
+        for value in (True, False, True, False):
+            self.opc.received.update(red_on=value, red_off=not value)
+            snapshot = self.bridge.get_snapshot()
+            self.assertIs(snapshot["events"][-1]["system_stopped"], True)
+            self.assertEqual(snapshot["state"]["light_red"], int(value))
+
+        self.start_manual()
+        self.opc.received.update(red_on=True, red_off=False)
+        snapshot = self.bridge.get_snapshot()
+        self.assertIs(snapshot["events"][-1]["system_stopped"], False)
+        rows = [item for item in compact_events(snapshot["events"]) if item["plc_key"] == "light_red"]
+        self.assertEqual([(item.get("red_blink_count"), item["plc_value"]) for item in rows], [(4, 0), (None, 1)])
+
     def test_short_external_pulses_reach_events_even_after_the_advance_signal_falls(self):
         with patch.object(opcua_service, "OPCUA_ENABLED", False):
             service = opcua_service.OPCUABridge()

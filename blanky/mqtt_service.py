@@ -833,6 +833,10 @@ class MQTTBridge:
             "reason": reason,
             "generation": self._event_generation,
         }
+        if command == "PLC_STATE":
+            event["system_stopped"] = (self._control_mode == "plc" and self.state.get("start") == 0
+                                       and self.state_quality.get("start") == "confirmed")
+            event["plc_epoch"] = self._plc_epoch
         self._next_event_id += 1
         self._events.append(event)
         self._publish_monitor_event(event)
