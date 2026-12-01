@@ -42,9 +42,13 @@ from blanky.speech_service import (
 from blanky.voice_worker import VoiceWorker
 from blanky.wakeword_service import get_wakeword_service
 from blanky.command_parser import interpret_online_items, parse_offline_items
-from blanky.openai_activity import activity_snapshot
+from blanky.openai_activity import activity_snapshot, request_history
+from blanky.communication_logs import (
+    CHANNELS, LOG_LIMIT, SessionActivity, csv_value, log_columns, microphone_rows, mqtt_rows,
+    opcua_rows, openai_rows, status_label,
+)
 from blanky.color_vision_profiles import get_profile_tokens
-from blanky.command_messages import rejection_for_event, rejection_message
+from blanky.command_messages import plc_observation_message, rejection_for_event, rejection_message
 from blanky.audio_coordinator import AudioCoordinator
 from blanky.audio_messages import command_group_key, operational_speech
 from blanky.operator_events import compact_events, operator_message, pending_message, summarize_events
@@ -286,6 +290,9 @@ class BlankyController(QObject):
         self._audio_settings_mode = "auto"
         self._audio_selected_profile = "simple"
         self._audio_diagnostic_entries: list[dict] = []
+        self._opcua_link_log = SessionActivity()
+        self._opcua_link_state = None
+        self._mqtt_request_events = []
         self._mic_sensitivity = 50.0
         self._mic_wait_for_speech = 0.70
         self._mic_min_command = 0.55
@@ -1220,6 +1227,62 @@ class BlankyController(QObject):
             lang: self._tr("audio_exported_tts", lang=lang) for lang in ("pt", "en")
         })
 
+    @Slot(str, result="QVariantList")
+    def communicationLogRows(self, channel: str):
+        lang = self._language
+        if channel == "microphone":
+            rows = microphone_rows(self._audio_diagnostic_entries[-LOG_LIMIT:], lang)
+        elif channel == "openai":
+            rows = openai_rows(request_history(), lang)
+        elif channel == "opcua":
+            rows = opcua_rows(self._bridge.opcua_timing_records(), lang, self._source_label, plc_observation_message)
+            for entry in self._opcua_link_log.snapshot():
+                rows.append(dict(time=entry["time"], operation="Ligação OPC UA" if lang == "pt" else "OPC UA connection",
+                                 status=status_label(entry["status"], lang), detail=entry[f"detail_{lang}"]))
+        elif channel == "mqtt_phone":
+            rows = mqtt_rows(self._bridge.mqtt_activity_records(), self._mqtt_request_events, lang,
+                            lambda event: operator_message(event, lang) or self._localized_event_detail(event))
+        else:
+            return []
+        return sorted(rows, key=lambda row: row["time"], reverse=True)[:LOG_LIMIT]
+
+    @Slot(str, str, str, result=bool)
+    def exportCommunicationLogsTo(self, channel: str, fmt: str, destination: str):
+        if channel not in CHANNELS or fmt not in {"csv", "pdf"}:
+            return False
+        try:
+            columns = log_columns(channel, self._language)
+            headers = [label for _, label in columns]
+            rows = [{label: row.get(key) for key, label in columns} for row in self.communicationLogRows(channel)]
+            path = self._export_path(destination, f"blanky_comunicacoes_{channel}", fmt)
+            if fmt == "csv":
+                with open(path, "w", encoding="utf-8-sig", newline="") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=headers, delimiter=";")
+                    writer.writeheader()
+                    writer.writerows({key: csv_value(value) for key, value in row.items()} for row in rows)
+            else:
+                pt = self._language == "pt"
+                names = {"microphone": ("Microfone", "Microphone"), "openai": ("OpenAI", "OpenAI"),
+                         "opcua": ("OPC UA", "OPC UA"), "mqtt_phone": ("MQTT telemóvel", "Phone MQTT")}
+                title = ("Registos de comunicações" if pt else "Communication logs")
+                title += " | " + names[channel][0 if pt else 1]
+                metric_help = {
+                    "opcua": ("Fila: até ao início do envio. Escrita e retorno: medidos desde o início do envio.",
+                              "Queue: until send starts. Write and return: measured from the start of sending."),
+                    "openai": ("Duração de cada pedido ao serviço, não da interação completa.",
+                               "Duration of each service request, not the full interaction."),
+                    "microphone": ("Captação e duração registadas para cada pedido identificado na interação por voz.",
+                                   "Capture and duration recorded for each request identified in the voice interaction."),
+                    "mqtt_phone": ("Mensagens e pedidos observados pelo Blanky; não confirma entrega ao telemóvel.",
+                                   "Messages and requests observed by Blanky; does not confirm delivery to the phone."),
+                }
+                self._write_events_pdf(path, rows, headers, title,
+                                       log_note=metric_help[channel][0 if pt else 1])
+        except Exception as exc:
+            self._set_status(self._tr("export_error", error=exc))
+            return False
+        return True
+
     @Slot()
     def startVoice(self):
         if self._listening:
@@ -1416,7 +1479,9 @@ class BlankyController(QObject):
 
     def _append_audio_diagnostic(self, entry: dict):
         item = dict(entry or {})
-        item.setdefault("time", datetime.now().strftime("%H:%M:%S"))
+        now = datetime.now()
+        item.setdefault("time", now.strftime("%H:%M:%S"))
+        item.setdefault("timestamp", now.isoformat(timespec="milliseconds"))
         item.setdefault("language", self._language)
         item.setdefault("capture", 0.0)
         item.setdefault("stt", 0.0)
@@ -1427,7 +1492,8 @@ class BlankyController(QObject):
         item.setdefault("duration", 0.0)
         item["text"] = self._repair_display_text(item["text"])
         self._audio_diagnostic_entries.append(item)
-        self._last_capture_duration_s = float(item["capture"])
+        if item["capture"]:
+            self._last_capture_duration_s = float(item["capture"])
         self.audioDiagnosticLogTextChanged.emit()
         self._refresh()
 
@@ -1571,6 +1637,27 @@ class BlankyController(QObject):
         if write_ms is not None:
             return (f"Escrita OPC UA: {write_ms:.0f} ms" if is_pt else f"OPC UA write: {write_ms:.0f} ms")
         return "Estados OPC UA disponíveis" if is_pt else "OPC UA states available"
+
+    def _record_opcua_link(self, health: dict):
+        connected, has_feedback = health.get("opcua_connected"), health.get("opcua_feedback_active")
+        count, total = health.get("opcua_feedback_count", 0), health.get("opcua_feedback_total", 0)
+        if not connected:
+            status = "disconnected" if self._opcua_link_state else "not_ready"
+            if self._opcua_link_state in {"disconnected", "not_ready"}:
+                return
+            pt, en = "Sem ligação ao servidor OPC UA.", "No connection to the OPC UA server."
+        elif not has_feedback:
+            status = "feedback_lost"
+            pt, en = "Servidor ligado, sem dados de retorno.", "Server connected, no feedback data."
+        elif count < total:
+            status = "partial"
+            pt, en = f"{count}/{total} sinais disponíveis.", f"{count}/{total} signals available."
+        else:
+            status = "connected"
+            pt, en = "Retorno do PLC disponível.", "PLC feedback is available."
+        if self._opcua_link_state != status:
+            self._opcua_link_state = status
+            self._opcua_link_log.record("link", status, detail_pt=pt, detail_en=en)
 
     def _event_visual_color(self, command: str, accepted: bool) -> str:
         if self._appearance_mode == "high_contrast":
@@ -1764,6 +1851,8 @@ class BlankyController(QObject):
 
     def _export_path(self, destination: str, prefix: str, fmt: str) -> str:
         selected = QUrl(destination).toLocalFile() if destination else ""
+        if not selected and os.path.isabs(destination):
+            selected = destination
         extension = f".{fmt}"
         if selected and not os.path.splitext(selected)[1]:
             selected = os.path.join(selected, f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}{extension}")
@@ -1858,12 +1947,19 @@ class BlankyController(QObject):
         rows: list[dict[str, str]],
         headers: list[str],
         report_title: str | None = None,
+        *,
+        log_note: str | None = None,
     ) -> None:
         """Create a self-contained, cross-platform PDF report without external tools."""
         page_width, page_height = 842, 595  # A4 landscape in PDF points.
         margin = 32
-        audio_report = len(headers) == 7
-        columns = [32, 68, 128, 190, 420, 538, 600] if audio_report else [32, 80, 148, 236, 390, 448]
+        audio_report = log_note is None and len(headers) == 7
+        if log_note is not None:
+            widths = [132, 118, 112, *([66] * (len(headers) - 4))]
+            widths.append(page_width - 2 * margin - sum(widths))
+            columns = [margin + sum(widths[:index]) for index in range(len(widths))]
+        else:
+            columns = [32, 68, 128, 190, 420, 538, 600] if audio_report else [32, 80, 148, 236, 390, 448]
         short_limits = [5, 8, 13, 20, 8]
         pages: list[bytes] = []
 
@@ -1905,20 +2001,26 @@ class BlankyController(QObject):
                 color=(0.28, 0.38, 0.46),
             )
             add_text(commands, page_width - 74, page_height - 50, f"{number}", size=8, color=(0.28, 0.38, 0.46))
-            add_rule(commands, page_height - 58)
+            offset = 14 if log_note is not None else 0
+            if log_note is not None:
+                add_text(commands, margin, page_height - 64, log_note, size=8)
+            add_rule(commands, page_height - 58 - offset)
             for index, header in enumerate(headers):
-                add_text(commands, columns[index], page_height - 73, header, size=8, bold=True, color=(0.03, 0.35, 0.58))
-            add_rule(commands, page_height - 78)
-            return commands, page_height - 92
+                add_text(commands, columns[index], page_height - 73 - offset, header, size=8, bold=True, color=(0.03, 0.35, 0.58))
+            add_rule(commands, page_height - 78 - offset)
+            return commands, page_height - 92 - offset
 
         page_number = 1
         commands, y = new_page(page_number)
         for row in rows:
-            values = [str(row.get(header, "")) for header in headers]
-            if audio_report:
+            values = [str(row[header]) if row.get(header) is not None else "" for header in headers]
+            if log_note is not None:
+                values[0] = values[0].replace("T", " ", 1)
+            if audio_report or log_note is not None:
+                limits = [max(5, (width - 8) // 5) for width in widths] if log_note is not None else [5, 8, 8, 28, 16, 8, 8]
                 wrapped_values = [
-                    textwrap.wrap(value, width=limit, break_long_words=False, break_on_hyphens=False) or [""]
-                    for value, limit in zip(values, [5, 8, 8, 28, 16, 8, 8])
+                    textwrap.wrap(value, width=limit, break_long_words=log_note is not None, break_on_hyphens=False) or [""]
+                    for value, limit in zip(values, limits)
                 ]
                 line_count = max(len(lines) for lines in wrapped_values)
                 row_height = max(22, (line_count - 1) * 11 + 22)
@@ -2017,6 +2119,7 @@ class BlankyController(QObject):
 
         self._set_comm_status_compact(self._build_comm_status_compact(health))
         self._set_comm_details_compact(self._build_comm_details_compact(health))
+        self._record_opcua_link(health)
         events = snapshot.get("events", [])
         render_key = (
             len(events), events[-1]["id"] if events else None, snapshot.get("event_generation"),
@@ -2024,6 +2127,8 @@ class BlankyController(QObject):
             self._color_vision_profile, self._appearance_text_scale,
         )
         if render_key != self._event_render_key:
+            self._mqtt_request_events = [event for event in summarize_events(events)
+                                         if event["source"] in {"mqtt_panel", "mqtt_text"}][-LOG_LIMIT:]
             self._set_monitor_events_rich_text(self._build_monitor_events_rich_text(snapshot),
                                                self._build_monitor_events_summary(snapshot),
                                                self._build_monitor_events_rich_text(snapshot, compact=True))

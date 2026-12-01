@@ -1,0 +1,52 @@
+import unittest
+
+from blanky.command_messages import plc_observation_message
+from blanky.communication_logs import (
+    LOG_LIMIT, SessionActivity, csv_value, log_columns, microphone_rows, mqtt_rows, opcua_rows,
+)
+
+
+TIMING = {
+    "time": "2026-12-01T10:15:00", "command": "CYL_D_EXTEND", "source": "button",
+    "node": "ns=4;i=14", "queue_ms": 0.0, "write_ms": 104.25, "ack_ms": None, "ack_status": "timeout",
+}
+
+
+class CommunicationLogTests(unittest.TestCase):
+    def test_opcua_separates_write_from_observation(self):
+        rows = opcua_rows([TIMING, {**TIMING, "ack_ms": 1900, "ack_status": "state_observed"}],
+                          "pt", str.upper, plc_observation_message)
+        self.assertEqual((rows[0]["queue_ms"], rows[0]["write_ms"], rows[0]["return_ms"]), (0.0, 104.25, None))
+        self.assertEqual(rows[0]["status"], "Sem retorno no prazo")
+        self.assertNotIn("recuo", rows[0]["detail"])
+        self.assertEqual(rows[1]["return_ms"], 1900)
+        self.assertIn("recuo automático sem confirmação", rows[1]["detail"])
+        self.assertIn(("return_ms", "Retorno (ms)"), log_columns("opcua", "pt"))
+
+    def test_microphone_does_not_export_exception_text(self):
+        rows = microphone_rows([{"result": "ERROR", "text": "raw exception containing a secret"},
+                                {"result": "OK", "text": "Liga a luz", "capture": 1.5}], "pt")
+        self.assertNotIn("secret", str(rows))
+        self.assertIsNone(rows[0]["capture_ms"])
+        self.assertEqual(rows[1]["capture_ms"], 1500)
+        self.assertEqual(rows[1]["status"], "Pedido aceite")
+
+    def test_mqtt_does_not_treat_a_successful_write_as_confirmation(self):
+        rows = mqtt_rows([], [{"command": "START", "time": "10:00:00", "reason": "written", "accepted": True}],
+                         "pt", lambda event: "")
+        self.assertEqual(rows[0]["status"], "A aguardar retorno")
+
+    def test_history_is_limited_and_returns_a_copy(self):
+        activity = SessionActivity()
+        for seq in range(LOG_LIMIT + 1):
+            activity.record("sample", "ok", seq=seq)
+        snapshot = activity.snapshot()
+        self.assertEqual(len(snapshot), LOG_LIMIT)
+        self.assertEqual(snapshot[0]["seq"], 1)
+        snapshot[0]["seq"] = -1
+        self.assertEqual(activity.snapshot()[0]["seq"], 1)
+
+    def test_csv_values_cannot_start_spreadsheet_formulas(self):
+        self.assertEqual(csv_value("  =1+2"), "'  =1+2")
+        self.assertEqual(csv_value("@value"), "'@value")
+        self.assertEqual(csv_value(10.5), 10.5)

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Window
@@ -72,6 +73,8 @@ ApplicationWindow {
     property var stateMap: ({})
     property var commStateMap: ({})
     readonly property string eventViewMode: blanky.eventViewMode
+    readonly property var eventViewModes: ["simple", "compact", "technical"]
+    readonly property var eventViewNames: [t("eventViewSimple"), t("eventViewCompact"), t("eventViewTechnical")]
     readonly property bool tabularEvents: eventViewMode !== "simple"
     property bool popupBackdropVisible: false
     property bool systemTransitionActive: false
@@ -393,9 +396,18 @@ ApplicationWindow {
             + "_" + ("0" + now.getHours()).slice(-2)
             + ("0" + now.getMinutes()).slice(-2)
             + ("0" + now.getSeconds()).slice(-2)
-        var prefix = kind === "audio" ? "blanky_diagnostico_audio_" : "blanky_eventos_"
+        var prefix = kind === "events" ? "blanky_eventos_" : "blanky_comunicacoes_" + kind + "_"
         exportFileDialog.currentFile = blanky.defaultExportFolder.toString() + "/" + prefix + stamp + "." + format
         exportFileDialog.open()
+    }
+
+    function openCommunicationLogs(channel) {
+        communicationLogsPanel.openChannel(channel)
+    }
+
+    function cycleEventView() {
+        var next = (eventViewModes.indexOf(eventViewMode) + 1) % eventViewModes.length
+        blanky.setEventViewMode(eventViewModes[next])
     }
 
     function parseStateCompact(raw) {
@@ -816,7 +828,7 @@ ApplicationWindow {
                 Keys.onSpacePressed: clicked()
                 Keys.onReturnPressed: clicked()
                 Keys.onEnterPressed: clicked()
-                onClicked: audioLogsPanel.open()
+                onClicked: root.openCommunicationLogs("microphone")
             }
         }
 
@@ -983,6 +995,27 @@ ApplicationWindow {
                                     font.bold: true
                                 }
                                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.borderColor }
+                                MenuActionButton {
+                                    objectName: "cycleEventView"
+                                    iconKind: "history-cycle"
+                                    iconOnly: true
+                                    textPixelSize: 15
+                                    Layout.preferredWidth: Math.round(30 * root.controlScale)
+                                    Layout.preferredHeight: Math.round(24 * root.controlScale)
+                                    accentColor: activeFocus ? root.accentColor : root.borderColor
+                                    textColor: root.textColor
+                                    mutedText: root.mutedText
+                                    borderColor: root.borderColor
+                                    panelColor: root.panelAltColor
+                                    toolTip: t("eventView") + ": " + root.eventViewNames[root.eventViewModes.indexOf(root.eventViewMode)]
+                                    activeFocusOnTab: true
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: t("cycleEventView") + ". " + toolTip
+                                    Accessible.onPressAction: root.cycleEventView()
+                                    Keys.onReturnPressed: root.cycleEventView()
+                                    Keys.onSpacePressed: root.cycleEventView()
+                                    onClicked: root.cycleEventView()
+                                }
                             }
 
                             RowLayout {
@@ -1269,6 +1302,7 @@ ApplicationWindow {
         warningSurface: theme.warningSurface
         errorSurface: theme.errorSurface
         stateMap: root.commStateMap
+        onLogsRequested: function(channel) { root.openCommunicationLogs(channel) }
     }
 
     }
@@ -2349,6 +2383,7 @@ ApplicationWindow {
 
     FloatingPanel {
         id: appearancePanel
+        objectName: "appearancePanel"
         readonly property bool compactLayout: root.height < Math.round(760 + (blanky.appearanceTextScale - 1.0) * 360)
         width: Math.min(compactLayout ? 860 : 775, Math.max(360, root.width - 16))
         height: Math.min(Math.max(360, root.height - 16), appearanceContent.implicitHeight + 104)
@@ -2362,14 +2397,18 @@ ApplicationWindow {
         onOpenedForBackdrop: modalBackdrop.scheduleSnapshot()
         onClosedForBackdrop: root.popupBackdropVisible = customAppearancePanel.visible || colorVisionProfilesPanel.visible
 
-        Item {
+        ScrollView {
+            id: appearanceScroll
             anchors.fill: parent
             clip: true
+            padding: 12
+            contentWidth: availableWidth
+            contentHeight: appearanceContent.implicitHeight
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
             ColumnLayout {
                 id: appearanceContent
-                anchors.fill: parent
-                anchors.margins: 12
+                width: appearanceScroll.availableWidth
                 spacing: Math.round((appearancePanel.compactLayout ? 8 : 12) * root.spacingScale)
 
                 Label {
@@ -2574,53 +2613,105 @@ ApplicationWindow {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.round((appearancePanel.compactLayout ? 42 : 60) * root.controlScale)
+                    implicitHeight: appearancePreferences.implicitHeight + 20
                     radius: 9
                     color: root.panelAltColor
                     border.color: root.borderColor
                     border.width: 1
 
-                    RowLayout {
+                    GridLayout {
+                        id: appearancePreferences
                         anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        spacing: 10
+                        anchors.margins: 10
+                        columns: 2
+                        columnSpacing: 12
+                        rowSpacing: 8
 
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 2
                             Label { text: t("hoverAnimations"); color: root.textColor; font.bold: true; font.pixelSize: Math.round(12 * root.textScale); Layout.fillWidth: true }
-                            Label { text: t("hoverAnimationsDescription"); color: root.mutedText; font.pixelSize: Math.round(10 * root.textScale); Layout.fillWidth: true; elide: Text.ElideRight }
+                            Label { objectName: "hoverAnimationsDescription"; text: t("hoverAnimationsDescription"); color: root.mutedText; font.pixelSize: Math.round(10 * root.textScale); Layout.fillWidth: true; wrapMode: Text.Wrap }
                         }
 
                         Switch {
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                             checked: blanky.hoverAnimationsEnabled
                             Accessible.name: t("hoverAnimations")
                             onToggled: blanky.setHoverAnimationsEnabled(checked)
                         }
 
-                        Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 24; color: root.borderColor }
+                        Rectangle { Layout.columnSpan: 2; Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.borderColor }
 
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 2
                             Label { text: t("eventView"); color: root.textColor; font.bold: true; font.pixelSize: Math.round(12 * root.textScale); Layout.fillWidth: true }
-                            Label { text: t("eventViewDescription"); color: root.mutedText; font.pixelSize: Math.round(10 * root.textScale); Layout.fillWidth: true; elide: Text.ElideRight }
+                            Label { objectName: "eventViewDescription"; text: t("eventViewDescription"); color: root.mutedText; font.pixelSize: Math.round(10 * root.textScale); Layout.fillWidth: true; wrapMode: Text.Wrap }
                         }
 
-                        ComboBox {
+                            Basic.ComboBox {
+                            id: eventViewPicker
                             objectName: "eventViewPicker"
-                            readonly property var modes: ["simple", "compact", "technical"]
-                            model: [t("eventViewSimple"), t("eventViewCompact"), t("eventViewTechnical")]
-                            currentIndex: Math.max(0, modes.indexOf(root.eventViewMode))
-                            Layout.preferredWidth: Math.round(124 * root.controlScale)
+                            model: root.eventViewNames
+                            currentIndex: Math.max(0, root.eventViewModes.indexOf(root.eventViewMode))
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            Layout.preferredWidth: Math.max(130, Math.round(126 * root.textScale))
                             font.pixelSize: Math.round(12 * root.textScale)
-                            palette.button: root.panelAltColor
-                            palette.buttonText: root.textColor
-                            palette.base: root.panelAltColor
-                            palette.text: root.textColor
+                            background: Rectangle {
+                                radius: 6
+                                color: root.panelColor
+                                border.color: eventViewPicker.activeFocus || eventViewPicker.popup.visible ? root.accentColor : root.borderColor
+                                border.width: eventViewPicker.activeFocus ? 2 : 1
+                            }
+                            contentItem: Label {
+                                leftPadding: 8
+                                rightPadding: 22
+                                text: eventViewPicker.displayText
+                                color: root.textColor
+                                font: eventViewPicker.font
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            indicator: Label {
+                                x: eventViewPicker.width - width - 8
+                                y: (eventViewPicker.height - height) / 2
+                                text: "\u25BE"
+                                color: root.textColor
+                            }
+                            delegate: Basic.ItemDelegate {
+                                id: eventViewOption
+                                required property int index
+                                required property string modelData
+                                width: eventViewPicker.width - 4
+                                text: modelData
+                                highlighted: eventViewPicker.highlightedIndex === index
+                                contentItem: Label {
+                                    text: eventViewOption.text
+                                    color: root.textColor
+                                    font.pixelSize: eventViewPicker.font.pixelSize
+                                    font.bold: eventViewPicker.currentIndex === index
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 4
+                                    color: highlighted || hovered ? root.panelColor : root.panelAltColor
+                                    border.color: highlighted || hovered ? root.accentColor : "transparent"
+                                }
+                            }
+                            popup: Popup {
+                                y: eventViewPicker.height + 2
+                                width: eventViewPicker.width
+                                padding: 2
+                                implicitHeight: contentItem.contentHeight + 4
+                                background: Rectangle { radius: 6; color: root.panelAltColor; border.color: root.borderColor }
+                                contentItem: ListView {
+                                    clip: true
+                                    model: eventViewPicker.popup.visible ? eventViewPicker.delegateModel : null
+                                    currentIndex: eventViewPicker.highlightedIndex
+                                }
+                            }
                             Accessible.name: t("eventView")
-                            onActivated: blanky.setEventViewMode(modes[index])
+                            onActivated: blanky.setEventViewMode(root.eventViewModes[index])
                         }
                     }
                 }
@@ -3383,7 +3474,7 @@ ApplicationWindow {
                         Layout.preferredHeight: 36
                         accentColor: root.warningColor
                         textColor: root.textColor; mutedText: root.mutedText; borderColor: root.borderColor; panelColor: root.panelColor
-                        onClicked: audioLogsPanel.open()
+                        onClicked: root.openCommunicationLogs("microphone")
                     }
                 }
             }
@@ -3809,108 +3900,33 @@ ApplicationWindow {
         nameFilters: exportFormat === "pdf" ? ["PDF (*.pdf)"] : ["CSV (*.csv)"]
         onAccepted: {
             var file = selectedFile.toString()
-            if (exportKind === "audio")
-                blanky.exportAudioDiagnosticsTo(exportFormat, file)
-            else
+            if (exportKind === "events")
                 blanky.exportEventsTo(exportFormat, file)
+            else
+                communicationLogsPanel.showExportResult(blanky.exportCommunicationLogsTo(exportKind, exportFormat, file))
         }
     }
 
-    FloatingPanel {
-        id: audioLogsPanel
-        objectName: "audioLogsPanel"
-        width: Math.min(760, Math.max(360, root.width - 24))
-        height: Math.min(520, Math.max(360, root.height - 24))
-        panelTitle: t("audioLogs")
+    CommunicationLogsPanel {
+        id: communicationLogsPanel
+        objectName: "communicationLogsPanel"
+        controller: blanky
+        width: Math.min(850, root.width - 24)
+        height: Math.min(595, root.height - 24)
         panelColor: root.panelColor
+        panelAltColor: root.panelAltColor
         borderColor: root.borderColor
         titleColor: root.textColor
+        textColor: root.textColor
+        mutedText: root.mutedText
+        accentColor: root.accentColor
+        successColor: root.successColor
+        errorColor: root.errorColor
+        textScale: root.textScale
         onOpening: { root.popupBackdropVisible = true; modalBackdrop.scheduleSnapshot() }
         onOpenedForBackdrop: modalBackdrop.scheduleSnapshot()
         onClosedForBackdrop: root.popupBackdropVisible = audioSettingsPanel.visible
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 8
-
-            Item {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 38
-                clip: true
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: blanky.audioDiagnosticHeaderText + "\n" + blanky.audioDiagnosticDividerText
-                    color: root.mutedText
-                    font.family: "Noto Sans Mono"
-                    font.pixelSize: 11
-                    font.bold: true
-                    textFormat: Text.PlainText
-                }
-            }
-
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-
-                ScrollView {
-                    id: audioLogsScroll
-                    anchors.fill: parent
-                    clip: true
-                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                    ScrollBar.vertical.policy: ScrollBar.AlwaysOn
-
-                    TextEdit {
-                        width: audioLogsScroll.availableWidth
-                        height: Math.max(audioLogsScroll.availableHeight, contentHeight + 6)
-                        text: blanky.audioDiagnosticRichText
-                        readOnly: true
-                        selectByMouse: true
-                        wrapMode: TextEdit.NoWrap
-                        color: root.textColor
-                        font.family: "Noto Sans Mono"
-                        font.pixelSize: 11
-                        textFormat: TextEdit.RichText
-                    }
-                    background: Rectangle { color: root.panelAltColor; radius: 10; border.color: root.borderColor; border.width: 1 }
-                }
-
-                Label {
-                    anchors.centerIn: parent
-                    visible: blanky.audioDiagnosticLogText.length === 0
-                    text: blanky.language === "pt" ? "Ainda n\u00e3o existem registos de voz." : t("noAudioLogs")
-                    color: root.textColor
-                    font.pixelSize: 14
-                    font.bold: true
-                    horizontalAlignment: Text.AlignHCenter
-                    z: 1
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-                Item { Layout.fillWidth: true }
-                MenuActionButton {
-                    text: t("exportAudioData")
-                    toolTip: t("tooltipExportAudioData")
-                    Layout.preferredWidth: 145
-                    Layout.preferredHeight: 36
-                    accentColor: root.successColor
-                    textColor: root.textColor; mutedText: root.mutedText; borderColor: root.borderColor; panelColor: root.panelAltColor
-                    onClicked: root.chooseExportDestination("audio", "csv")
-                }
-                MenuActionButton {
-                    text: t("exportAudioReport")
-                    toolTip: t("tooltipExportAudioReport")
-                    Layout.preferredWidth: 160
-                    Layout.preferredHeight: 36
-                    accentColor: root.accentColor
-                    textColor: root.textColor; mutedText: root.mutedText; borderColor: root.borderColor; panelColor: root.panelAltColor
-                    onClicked: root.chooseExportDestination("audio", "pdf")
-                }
-            }
-        }
+        onExportRequested: function(channel, format) { root.chooseExportDestination(channel, format) }
     }
 
     Rectangle {

@@ -10,6 +10,7 @@ Rectangle {
     property string command: ""
     property string stateText: ""
     property string toolTip: ""
+    property bool showToolTip: true
     property color iconColor: "#63cbff"
     property color textColor: "#def2ff"
     property color mutedText: "#9dd9ff"
@@ -64,7 +65,7 @@ Rectangle {
     HoverHandler { id: hintHover }
     BlankyToolTip {
         parent: control
-        visible: hintHover.hovered && (control.toolTip.length > 0 || control.stateUnknown || control.monitorOnly)
+        visible: control.showToolTip && hintHover.hovered && (control.toolTip.length > 0 || control.stateUnknown || control.monitorOnly)
         text: (control.stateUnknown
             ? (typeof blanky !== "undefined" && blanky.language === "en" ? "State not confirmed by the PLC." : "Estado não confirmado pelo PLC.")
             : "") + (control.toolTip.length > 0 ? (control.stateUnknown ? " " : "") + control.toolTip : "")

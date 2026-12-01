@@ -1,6 +1,6 @@
 """Operator-facing summaries without changing the technical event history."""
 
-from blanky.command_messages import command_label
+from blanky.command_messages import command_label, cylinder_auto_return_message
 from blanky.plc_state import command_target
 
 
@@ -25,6 +25,8 @@ def _state_message(key: str, value: int, lang: str) -> str:
         return (f"Saída do motor {key[-1]} {'ligada' if value else 'desligada'}." if pt else
                 f"Motor {key[-1]} output {'on' if value else 'off'}.")
     if key.startswith("cyl_"):
+        if key in {"cyl_c", "cyl_d"} and value:
+            return cylinder_auto_return_message(key[-1].upper(), lang)
         return (f"Cilindro {key[-1].upper()} {'avançado' if value else 'recolhido'}." if pt else
                 f"Cylinder {key[-1].upper()} {'extended' if value else 'retracted'}.")
     if key in {"light_green", "light_red"}:
@@ -82,6 +84,8 @@ def summarize_events(events: list[dict]) -> list[dict]:
             index = request_rows[request_id]
             first = rows[index]
             rows[index] = {**event, "id": first["id"], "time": first["time"], "source": first["source"]}
+            if "timestamp" in first:
+                rows[index]["timestamp"] = first["timestamp"]
     return rows
 
 

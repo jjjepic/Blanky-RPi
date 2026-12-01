@@ -9,6 +9,17 @@ def event(number, reason, *, request_id=None, command="MOTOR_1_OFF", source="opc
 
 
 class OperatorEventTests(unittest.TestCase):
+    def test_auto_return_cylinders_do_not_claim_retraction_confirmation(self):
+        for letter in ("C", "D"):
+            confirmed = event(2, "state_observed", command=f"CYL_{letter}_EXTEND")
+            observed = event(3, "state_change", command="PLC_STATE", plc_key=f"cyl_{letter.lower()}", plc_value=1)
+            for row in (confirmed, observed):
+                message = operator_message(row, "pt")
+                self.assertIn(f"Cilindro {letter}: avanço detetado", message)
+                self.assertIn("recuo automático sem confirmação", message)
+        self.assertEqual(operator_message(event(4, "state_observed", command="CYL_A_EXTEND"), "pt"),
+                         "Cilindro A avançado.")
+
     def test_technical_stages_are_collapsed_without_mutating_history(self):
         queued = event(1, "queued", request_id=7, source="button")
         written = event(2, "written", request_id=7)

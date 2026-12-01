@@ -140,6 +140,12 @@ def command_label(command: str, lang: str) -> str:
     return "consulta" if lang == "pt" else "query"
 
 
+def cylinder_auto_return_message(letter: str, lang: str) -> str:
+    if lang == "pt":
+        return f"Cilindro {letter}: avanço detetado; recuo automático sem confirmação."
+    return f"Cylinder {letter}: extension detected; automatic retraction not confirmed."
+
+
 def plc_observation_message(command: str, lang: str) -> str:
     """Describe an observed return after a request without claiming causality."""
     fixed = {
@@ -168,12 +174,16 @@ def plc_observation_message(command: str, lang: str) -> str:
     cylinder = re.fullmatch(r"CYL_([ABCD])_(EXTEND|RETRACT)", command)
     if cylinder:
         letter, action = cylinder.groups()
+        if letter in {"C", "D"} and action == "EXTEND":
+            return cylinder_auto_return_message(letter, lang)
         return (f"O sensor comunica o cilindro {letter} {'avançado' if action == 'EXTEND' else 'recolhido'}."
                 if lang == "pt" else f"The sensor reports cylinder {letter} {'extended' if action == 'EXTEND' else 'retracted'}.")
     return "Estado comunicado pelo PLC." if lang == "pt" else "State reported by the PLC."
 
 
 def plc_change_message(key: str, value: int, lang: str) -> str:
+    if key in {"cyl_c", "cyl_d"} and value:
+        return cylinder_auto_return_message(key[-1].upper(), lang)
     if key == "system_error" and value:
         return "O PLC comunica um erro ativo." if lang == "pt" else "The PLC reports an active error."
     if key == "start":

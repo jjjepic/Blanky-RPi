@@ -30,6 +30,7 @@ from blanky.command_messages import (command_label, no_change_message, plc_chang
 from blanky.mqtt_monitor import health_monitor_updates, state_monitor_updates
 from blanky.command_parser import VALID_COMMANDS, VALID_COMPONENTS, VALID_GROUPS, VALID_QUERIES
 from blanky.openai_activity import activity_snapshot
+from blanky.communication_logs import SessionActivity
 from blanky.status_queries import answer_query_parts
 
 
@@ -58,6 +59,7 @@ class MQTTBridge:
         self._pulse_seconds = float(MQTT_PULSE_SECONDS)
         self._echo_suppression: dict[tuple[str, str], float] = {}
         self._events: list[dict[str, Any]] = []
+        self._mqtt_activity = SessionActivity()
         self._last_interaction_response = {"pt": "", "en": ""}
         self._next_event_id = 1
         # Each reset starts a new visual event session without discarding history.
@@ -155,6 +157,8 @@ class MQTTBridge:
 
     def _on_connect(self, client, userdata, flags, rc):
         self._connected = (rc == 0)
+        self._mqtt_activity.record("broker", "connected" if self._connected else "failed",
+                                   code=None if self._connected else str(rc))
         if self._connected:
             self._monitor_health_cache = {}
             self._last_monitor_sync = float("-inf")
@@ -180,6 +184,7 @@ class MQTTBridge:
 
     def _on_disconnect(self, client, userdata, rc):
         self._connected = False
+        self._mqtt_activity.record("broker", "disconnected", code=str(rc))
 
     def _on_message(self, client, userdata, msg):
         if getattr(msg, "retain", False):
@@ -195,6 +200,7 @@ class MQTTBridge:
                 self._last_mqtt_panel_rx = now
                 if now - self._last_monitor_sync >= self._MONITOR_SYNC_INTERVAL:
                     self._last_monitor_sync = now
+                    self._mqtt_activity.record("sync", "received", topic=topic)
                     self.publish_all_state()
                     self.publish_monitor_health(self.health(), force=True)
                     self._publish("monitor/availability", "online")
@@ -210,12 +216,14 @@ class MQTTBridge:
             except UnicodeDecodeError:
                 payload = ""
             if not payload or len(payload) > self._MAX_PHONE_TEXT_LENGTH:
+                self._mqtt_activity.record(f"text_{mode}", "rejected", topic=topic)
                 self._publish_phone_text_response(
                     "Escreve um pedido até 1000 caracteres.",
                     "Enter a request of up to 1000 characters.",
                 )
                 return
             if self._mobile_text_handler is None:
+                self._mqtt_activity.record(f"text_{mode}", "not_ready", topic=topic)
                 self._publish_phone_text_response(
                     "Text-Bot indisponível. Tenta novamente.",
                     "Text-Bot unavailable. Please try again.",
@@ -223,8 +231,10 @@ class MQTTBridge:
                 return
             self._publish_phone_text_response("A interpretar...", "Interpreting...")
             try:
+                self._mqtt_activity.record(f"text_{mode}", "received", topic=topic)
                 self._mobile_text_handler(payload, mode)
             except Exception:
+                self._mqtt_activity.record(f"text_{mode}", "failed", topic=topic)
                 self._publish_phone_text_response(
                     "Text-Bot indisponível. Tenta novamente.",
                     "Text-Bot unavailable. Please try again.",
@@ -250,6 +260,7 @@ class MQTTBridge:
         except Exception:
             self.enabled = False
             self._connected = False
+            self._mqtt_activity.record("broker", "failed")
 
     def _topic(self, suffix: str) -> str:
         return f"{self._topic_prefix}/{suffix}"
@@ -753,9 +764,11 @@ class MQTTBridge:
     def _add_event(self, command: str, source: str, accepted: bool, detail: Optional[str], reason: str = "",
                    detail_pt: str = "", detail_en: str = "", plc_key: str = "", plc_value: int | None = None,
                    request_pending: bool = False, request_id: int | None = None):
+        now = datetime.now()
         event = {
             "id": self._next_event_id,
-            "time": datetime.now().strftime("%H:%M:%S"),
+            "time": now.strftime("%H:%M:%S"),
+            "timestamp": now.isoformat(timespec="milliseconds"),
             "source": source,
             "command": command,
             "accepted": accepted,
@@ -862,8 +875,10 @@ class MQTTBridge:
                 for language in ("pt", "en"):
                     if previous_speech.get(language):
                         answers[language]["speech"] = previous_speech[language]
+            now = datetime.now()
             event = {
-                "id": self._next_event_id, "time": datetime.now().strftime("%H:%M:%S"),
+                "id": self._next_event_id, "time": now.strftime("%H:%M:%S"),
+                "timestamp": now.isoformat(timespec="milliseconds"),
                 "source": source, "command": name, "kind": "query", "accepted": True,
                 "detail": answers[lang]["detail"], "detail_pt": answers["pt"]["detail"],
                 "detail_en": answers["en"]["detail"],
@@ -881,8 +896,10 @@ class MQTTBridge:
                                 accepted: bool = True, kind: str = "setting"):
         """Log a UI preference without entering the command/OPC UA path."""
         with self._lock:
+            now = datetime.now()
             event = {
-                "id": self._next_event_id, "time": datetime.now().strftime("%H:%M:%S"),
+                "id": self._next_event_id, "time": now.strftime("%H:%M:%S"),
+                "timestamp": now.isoformat(timespec="milliseconds"),
                 "source": source, "command": "SET_SETTING" if kind == "setting" else "QUERY_SETTING",
                 "kind": kind,
                 "accepted": accepted, "detail": answers["pt"]["detail"],
@@ -968,6 +985,9 @@ class MQTTBridge:
 
     def opcua_timing_records(self) -> list[dict]:
         return self._opcua.timing_records()
+
+    def mqtt_activity_records(self) -> list[dict]:
+        return self._mqtt_activity.snapshot()
 
     def set_ui_lang(self, lang: str):
         with self._lock:

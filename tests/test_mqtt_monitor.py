@@ -3,6 +3,7 @@ import threading
 import unittest
 
 from blanky.mqtt_monitor import health_monitor_updates, state_monitor_updates
+from blanky.communication_logs import SessionActivity
 from blanky.mqtt_topics import COMMAND_TO_TOPIC
 
 try:
@@ -100,6 +101,7 @@ class FakeClient:
 class MonitorBridgeTests(unittest.TestCase):
     def _bridge(self):
         bridge = object.__new__(MQTTBridge)
+        bridge._mqtt_activity = SessionActivity()
         bridge.enabled = True
         bridge._connected = True
         bridge._topic_prefix = "blanky"
@@ -163,6 +165,9 @@ class MonitorBridgeTests(unittest.TestCase):
         self.assertIn("blanky/textbot/online", bridge.client.subscriptions)
         self.assertIn("blanky/textbot/offline", bridge.client.subscriptions)
         self.assertIn("blanky/monitor/sync", bridge.client.subscriptions)
+        self.assertEqual(bridge.mqtt_activity_records()[-1]["status"], "connected")
+        bridge._on_disconnect(bridge.client, None, 1)
+        self.assertEqual(bridge.mqtt_activity_records()[-1]["status"], "disconnected")
 
     def test_late_phone_sync_republishes_current_retained_state_without_commands(self):
         bridge = self._bridge()
@@ -188,6 +193,7 @@ class MonitorBridgeTests(unittest.TestCase):
         bridge.client.messages.clear()
         bridge._on_message(bridge.client, None, message)
         self.assertEqual(bridge.client.messages, [])
+        self.assertEqual([row["operation"] for row in bridge.mqtt_activity_records()], ["sync"])
         bridge._last_monitor_sync = float("-inf")
         message.retain = True
         bridge._on_message(bridge.client, None, message)
@@ -226,6 +232,9 @@ class MonitorBridgeTests(unittest.TestCase):
         bridge._on_message(bridge.client, None, message)
         self.assertEqual(len(received), 2)
         self.assertEqual(bridge.client.messages[-2][1], "Escreve um pedido até 1000 caracteres.")
+        history = bridge.mqtt_activity_records()
+        self.assertEqual([row["status"] for row in history], ["received", "received", "rejected", "rejected", "rejected"])
+        self.assertNotIn("modo manual", str(history))
 
     def test_phone_route_reports_online_fallback(self):
         bridge = self._bridge()
