@@ -142,8 +142,8 @@ def command_label(command: str, lang: str) -> str:
 
 def cylinder_auto_return_message(letter: str, lang: str) -> str:
     if lang == "pt":
-        return f"Cilindro {letter}: avanço detetado; recuo automático sem confirmação."
-    return f"Cylinder {letter}: extension detected; automatic retraction not confirmed."
+        return f"Cilindro {letter} avançado, com recuo automático."
+    return f"Cylinder {letter} extended, with automatic retraction."
 
 
 def component_signal_message(key: str, value: int, lang: str) -> str:
@@ -191,11 +191,16 @@ def plc_observation_message(command: str, lang: str) -> str:
     return "Estado comunicado pelo PLC." if lang == "pt" else "State reported by the PLC."
 
 
-def plc_change_message(key: str, value: int, lang: str) -> str:
+def plc_change_message(key: str, value: int, lang: str, *, quality: str = "confirmed") -> str:
     if key.startswith("motor_") or key in {"light_green", "light_red"}:
         return component_signal_message(key, value, lang)
-    if key in {"cyl_c", "cyl_d"} and value:
-        return cylinder_auto_return_message(key[-1].upper(), lang)
+    if key.startswith("cyl_"):
+        letter = key[-1].upper()
+        if not value and quality == "position_unknown":
+            return (f"Cilindro {letter} saiu da posição de avanço." if lang == "pt"
+                    else f"Cylinder {letter} left its extended position.")
+        return (f"Cilindro {letter} {'avançado' if value else 'recolhido'}." if lang == "pt"
+                else f"Cylinder {letter} {'extended' if value else 'retracted'}.")
     if key == "system_error" and value:
         return "O PLC comunica um erro ativo." if lang == "pt" else "The PLC reports an active error."
     if key == "start":

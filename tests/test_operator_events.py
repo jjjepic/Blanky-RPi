@@ -13,10 +13,12 @@ class OperatorEventTests(unittest.TestCase):
         for letter in ("C", "D"):
             confirmed = event(2, "state_observed", command=f"CYL_{letter}_EXTEND")
             observed = event(3, "state_change", command="PLC_STATE", plc_key=f"cyl_{letter.lower()}", plc_value=1)
-            for row in (confirmed, observed):
-                message = operator_message(row, "pt")
-                self.assertIn(f"Cilindro {letter}: avanço detetado", message)
-                self.assertIn("recuo automático sem confirmação", message)
+            self.assertEqual(operator_message(confirmed, "pt"), f"Cilindro {letter} avançado, com recuo automático.")
+            self.assertEqual(operator_message(observed, "pt"), f"Cilindro {letter} avançado.")
+            falling = {**observed, "plc_value": 0, "plc_quality": "position_unknown"}
+            self.assertEqual(operator_message(falling, "pt"), f"Cilindro {letter} saiu da posição de avanço.")
+            self.assertEqual(operator_message({**falling, "plc_quality": "confirmed"}, "pt"),
+                             f"Cilindro {letter} recolhido.")
         self.assertEqual(operator_message(event(4, "state_observed", command="CYL_A_EXTEND"), "pt"),
                          "Cilindro A avançado.")
 
@@ -49,7 +51,7 @@ class OperatorEventTests(unittest.TestCase):
         self.assertEqual(operator_message(event(1, "write_error"), "en"), "Send not completed: turn off motor 1.")
         self.assertEqual(pending_message("CYL_A_RETRACT", "pt"), "Recuar o cilindro A · A confirmar")
 
-    def test_compact_keeps_commands_modes_and_alarms_without_automatic_noise(self):
+    def test_compact_keeps_unsolicited_component_changes_with_plc_origin(self):
         events = [
             event(1, "queued", request_id=8, source="button"),
             event(2, "state_change", command="PLC_STATE", source="plc", plc_key="motor_2", plc_value=1),
@@ -58,8 +60,10 @@ class OperatorEventTests(unittest.TestCase):
             event(5, "system_error", command="PLC_STATE", source="plc", plc_key="system_error", plc_value=1),
             event(6, "state_change", command="PLC_STATE", source="plc", plc_key="system_error", plc_value=0),
             event(7, "timeout", request_id=9),
+            event(8, "state_change", command="PLC_STATE", source="plc", plc_key="mode_fast", plc_value=0),
         ]
         rows = compact_events(events)
-        self.assertEqual([item["id"] for item in rows], [1, 4, 5, 6, 7])
+        self.assertEqual([item["id"] for item in rows], [1, 2, 4, 5, 6, 7])
         self.assertEqual((rows[0]["reason"], rows[0]["source"]), ("state_observed", "button"))
-        self.assertEqual(len(events), 7)
+        self.assertEqual((rows[1]["source"], operator_message(rows[1], "pt")), ("plc", "Motor 2 ligado."))
+        self.assertEqual(len(events), 8)

@@ -7,6 +7,16 @@ STATE_KEYS = (
     "motor_1", "motor_2", "motor_3", "cyl_a", "cyl_b", "cyl_c", "cyl_d",
     "light_green", "light_red", "robot_metal", "robot_nonmetal", "system_error",
 )
+SINGLE_ADVANCE_CYLINDERS = ("cyl_c", "cyl_d")
+
+
+def observable_plc_states(state: dict, quality: dict) -> dict[str, tuple[int, str]]:
+    """Track the fall of an advance signal without treating it as physical retraction."""
+    observed = {key: (value, quality[key]) for key, value in state.items() if value is not None}
+    for key in SINGLE_ADVANCE_CYLINDERS:
+        if quality[key] == "position_unknown":
+            observed[key] = (0, "position_unknown")
+    return observed
 
 
 def command_target(command: str) -> tuple[str, int] | None:
@@ -71,11 +81,18 @@ def project_plc_state(received: dict[str, bool], available: bool) -> tuple[dict[
             for key in modes:
                 quality[key] = "inconsistent"
 
-    for key, signal in (("cyl_c", "cyl_c_advance_signal"), ("cyl_d", "cyl_d_advance_signal")):
+    for key in SINGLE_ADVANCE_CYLINDERS:
+        signal = f"{key}_advance_signal"
         if signal not in received:
             continue
+        retracted = received.get(f"{key}_retracted") is True
         if received[signal]:
-            state[key], quality[key] = 1, "confirmed"
+            if retracted:
+                quality[key] = "inconsistent"
+            else:
+                state[key], quality[key] = 1, "confirmed"
+        elif retracted:
+            state[key], quality[key] = 0, "confirmed"
         else:
             quality[key] = "position_unknown"
 

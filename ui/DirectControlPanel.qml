@@ -86,7 +86,7 @@ Rectangle {
     }
 
     function cylinderAdvanceInactive(key) {
-        return stateValue(key) === 0 || (stateValue("start") >= 0 && panel.stateMap["inactive_" + key] === 1)
+        return stateValue(key) === 0 || panel.stateMap["inactive_" + key] === 1
     }
 
     function toggleStateText(key, onText, offText) {

@@ -1,7 +1,7 @@
 """Operator-facing summaries without changing the technical event history."""
 
-from blanky.command_messages import command_label, component_signal_message, cylinder_auto_return_message
-from blanky.plc_state import command_target
+from blanky.command_messages import command_label, component_signal_message, plc_change_message, plc_observation_message
+from blanky.plc_state import SINGLE_ADVANCE_CYLINDERS, command_target
 
 
 def pending_message(command: str, lang: str) -> str:
@@ -23,11 +23,6 @@ def _state_message(key: str, value: int, lang: str) -> str:
                 f"{modes[key][1]} mode {'active' if value else 'inactive'}.")
     if key.startswith("motor_") or key in {"light_green", "light_red"}:
         return component_signal_message(key, value, lang)
-    if key.startswith("cyl_"):
-        if key in {"cyl_c", "cyl_d"} and value:
-            return cylinder_auto_return_message(key[-1].upper(), lang)
-        return (f"Cilindro {key[-1].upper()} {'avançado' if value else 'recolhido'}." if pt else
-                f"Cylinder {key[-1].upper()} {'extended' if value else 'retracted'}.")
     if key in {"robot_metal", "robot_nonmetal"}:
         number = 2 if key == "robot_metal" else 3
         return (f"Pedido de recolha {'ativo' if value else 'inativo'} no tapete {number}." if pt else
@@ -43,9 +38,16 @@ def operator_message(event: dict, lang: str, fallback: str = "") -> str:
     if reason == "system_error":
         return _state_message("system_error", 1, lang)
     if command == "PLC_STATE" and event.get("plc_value") is not None:
-        return _state_message(event.get("plc_key", ""), event["plc_value"], lang)
+        key, value = event.get("plc_key", ""), event["plc_value"]
+        if key.startswith("cyl_"):
+            return plc_change_message(key, value, lang, quality=event.get("plc_quality", "confirmed"))
+        return _state_message(key, value, lang)
     target = command_target(command)
     if reason == "state_observed" and target is not None:
+        if target[0] in SINGLE_ADVANCE_CYLINDERS:
+            return plc_observation_message(command, lang)
+        if target[0].startswith("cyl_"):
+            return plc_change_message(*target, lang)
         return _state_message(*target, lang)
     action = command_label(command, lang)
     if reason in {"timeout", "feedback_lost", "no_fresh_transition"}:
@@ -85,11 +87,10 @@ def summarize_events(events: list[dict]) -> list[dict]:
 
 
 def compact_events(events: list[dict]) -> list[dict]:
-    """Show requests and important PLC changes, not every automatic transition."""
+    """Keep unsolicited PLC changes, but omit redundant mode deactivations."""
     return [
         event for event in summarize_events(events)
         if event.get("command") != "PLC_STATE"
-        or event.get("reason") == "system_error"
-        or event.get("plc_key") in {"start", "system_error"}
-        or (event.get("plc_key", "").startswith("mode_") and event.get("plc_value") == 1)
+        or not event.get("plc_key", "").startswith("mode_")
+        or event.get("plc_value") == 1
     ]

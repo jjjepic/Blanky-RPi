@@ -63,6 +63,8 @@ def status_label(status, lang):
         "queued": ("Em fila", "Queued"),
         "pending": ("A aguardar retorno", "Awaiting return"),
         "state_observed": ("Retorno observado", "Return observed"),
+        "state_change": ("Estado recebido", "State received"),
+        "system_error": ("Erro do PLC", "PLC error"),
         "timeout": ("Sem retorno no prazo", "Return timed out"),
         "feedback_lost": ("Retorno indisponível", "Feedback lost"),
         "no_fresh_transition": ("Sem nova transição", "No new transition"),
@@ -111,6 +113,19 @@ def opcua_rows(records, lang, source_label, describe_return):
                          queue_ms=row["queue_ms"], write_ms=row["write_ms"], return_ms=row["ack_ms"],
                          detail=detail))
     return rows
+
+
+def opcua_observation_rows(events, lang, describe_event):
+    """Unsolicited PLC observations have no write or response timing."""
+    return [
+        dict(time=event.get("timestamp", event["time"]),
+             operation=_label(lang, "Retorno PLC", "PLC return"),
+             status=status_label(event["reason"], lang),
+             detail=_label(lang, "Origem: PLC", "Source: PLC") + " · " + describe_event(event))
+        for event in events
+        if event["source"] == "plc" and event["command"] == "PLC_STATE"
+        and event["reason"] in {"state_change", "system_error"}
+    ]
 
 
 def microphone_rows(records, lang):

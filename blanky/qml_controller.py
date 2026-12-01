@@ -46,7 +46,7 @@ from blanky.command_parser import interpret_online_items, parse_offline_items
 from blanky.openai_activity import activity_snapshot, request_history
 from blanky.communication_logs import (
     CHANNELS, LOG_LIMIT, SessionActivity, csv_value, log_columns, microphone_rows, mqtt_rows,
-    opcua_rows, openai_rows, status_label,
+    opcua_observation_rows, opcua_rows, openai_rows, status_label,
 )
 from blanky.color_vision_profiles import get_profile_tokens
 from blanky.command_messages import plc_observation_message, rejection_for_event, rejection_message
@@ -293,6 +293,7 @@ class BlankyController(QObject):
         self._audio_diagnostic_entries: list[dict] = []
         self._opcua_link_log = SessionActivity()
         self._opcua_link_state = None
+        self._opcua_state_events = []
         self._mqtt_request_events = []
         self._mic_sensitivity = 50.0
         self._mic_wait_for_speech = 0.70
@@ -1240,6 +1241,10 @@ class BlankyController(QObject):
             rows = openai_rows(request_history(), lang)
         elif channel == "opcua":
             rows = opcua_rows(self._bridge.opcua_timing_records(), lang, self._source_label, plc_observation_message)
+            rows.extend(opcua_observation_rows(
+                self._opcua_state_events, lang,
+                lambda event: operator_message(event, lang) or self._localized_event_detail(event),
+            ))
             for entry in self._opcua_link_log.snapshot():
                 rows.append(dict(time=entry["time"], operation="Ligação OPC UA" if lang == "pt" else "OPC UA connection",
                                  status=status_label(entry["status"], lang), detail=entry[f"detail_{lang}"]))
@@ -1775,7 +1780,8 @@ class BlankyController(QObject):
                 continue
             color = self._event_visual_color(str(event.get("command") or ""), bool(event.get("accepted")))
             time = html.escape(str(event.get("time") or ""))
-            rows.append(f"<p style='margin:0 0 6px 0;color:{color};'>{time} &nbsp; {html.escape(detail)}</p>")
+            origin = "PLC · " if event.get("source") == "plc" and event.get("command") == "PLC_STATE" else ""
+            rows.append(f"<p style='margin:0 0 6px 0;color:{color};'>{time} &nbsp; {origin}{html.escape(detail)}</p>")
         return "".join(rows)
 
     def _event_status_label(self, event: dict) -> str:
@@ -2156,8 +2162,11 @@ class BlankyController(QObject):
             self._color_vision_profile, self._appearance_text_scale,
         )
         if render_key != self._event_render_key:
-            self._mqtt_request_events = [event for event in summarize_events(events)
+            summarized = summarize_events(events)
+            self._mqtt_request_events = [event for event in summarized
                                          if event["source"] in {"mqtt_panel", "mqtt_text"}][-LOG_LIMIT:]
+            self._opcua_state_events = [event for event in summarized
+                                         if event["source"] == "plc" and event["command"] == "PLC_STATE"][-LOG_LIMIT:]
             self._set_monitor_events_rich_text(self._build_monitor_events_rich_text(snapshot),
                                                self._build_monitor_events_summary(snapshot),
                                                self._build_monitor_events_rich_text(snapshot, compact=True))

@@ -291,6 +291,44 @@ class PLCBridgeTests(unittest.TestCase):
         self.assertNotIn("motor_1", snapshot["pending"])
         self.assertEqual(snapshot["events"][-1]["reason"], "timeout")
 
+    def test_external_cylinder_can_stay_extended_and_is_logged_again_after_falling(self):
+        self.start_manual()
+        for key in ("cyl_c", "cyl_d"):
+            signal = f"{key}_advance_signal"
+            self.opc.received[signal] = True
+            snapshot = self.bridge.get_snapshot()
+            advance = snapshot["events"][-1]
+            self.assertEqual((advance["source"], advance["detail_pt"], snapshot["state"][key]),
+                             ("plc", f"Cilindro {key[-1].upper()} avançado.", 1))
+            self.assertEqual(len(self.bridge.get_snapshot()["events"]), len(snapshot["events"]))
+
+            self.opc.received[signal] = False
+            snapshot = self.bridge.get_snapshot()
+            fall = snapshot["events"][-1]
+            self.assertEqual((fall["source"], fall["plc_value"], fall["plc_quality"]),
+                             ("plc", 0, "position_unknown"))
+            self.assertIsNone(snapshot["state"][key])
+
+            self.opc.received[f"{key}_retracted"] = True
+            snapshot = self.bridge.get_snapshot()
+            self.assertEqual(snapshot["state"][key], 0)
+            self.assertEqual(snapshot["events"][-1]["detail_pt"], f"Cilindro {key[-1].upper()} recolhido.")
+            self.opc.received[f"{key}_retracted"] = False
+            self.opc.received[signal] = True
+            self.assertEqual(self.bridge.get_snapshot()["events"][-1]["plc_value"], 1)
+        self.assertEqual(self.opc.records, [])
+
+    def test_cylinder_advance_observed_by_opcua_counts_after_pulse_ends(self):
+        self.start_manual()
+        self.assertTrue(self.bridge.process_command("CYL_C_EXTEND", "pt", source="button")[0])
+        self.opc.write()
+        self.opc.observe("cyl_c_advance_signal")
+        self.opc.received["cyl_c_advance_signal"] = False
+        snapshot = self.bridge.get_snapshot()
+        self.assertNotIn("cyl_c", snapshot["pending"])
+        self.assertIsNone(snapshot["state"]["cyl_c"])
+        self.assertEqual(snapshot["events"][-1]["reason"], "state_observed")
+
     def test_slow_cylinder_return_uses_the_time_since_sending(self):
         self.start_manual()
         self.assertTrue(self.bridge.process_command("CYL_C_EXTEND", "pt")[0])

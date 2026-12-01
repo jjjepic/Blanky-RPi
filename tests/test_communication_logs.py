@@ -2,7 +2,7 @@ import unittest
 
 from blanky.command_messages import plc_observation_message
 from blanky.communication_logs import (
-    LOG_LIMIT, SessionActivity, csv_value, log_columns, microphone_rows, mqtt_rows, opcua_rows,
+    LOG_LIMIT, SessionActivity, csv_value, log_columns, microphone_rows, mqtt_rows, opcua_observation_rows, opcua_rows,
 )
 
 
@@ -20,7 +20,13 @@ class CommunicationLogTests(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "Sem retorno no prazo")
         self.assertNotIn("recuo", rows[0]["detail"])
         self.assertEqual(rows[1]["return_ms"], 1900)
-        self.assertIn("recuo automático sem confirmação", rows[1]["detail"])
+        self.assertIn("Cilindro D avançado, com recuo automático.", rows[1]["detail"])
+
+    def test_unsolicited_plc_observation_has_no_write_or_return_durations(self):
+        events = [{"time": "10:00:00", "source": "plc", "command": "PLC_STATE", "reason": "state_change"}]
+        rows = opcua_observation_rows(events, "pt", lambda event: "Motor 1 ligado.")
+        self.assertEqual(rows, [{"time": "10:00:00", "operation": "Retorno PLC",
+                                "status": "Estado recebido", "detail": "Origem: PLC · Motor 1 ligado."}])
         self.assertIn(("return_ms", "Retorno (ms)"), log_columns("opcua", "pt"))
 
     def test_microphone_does_not_export_exception_text(self):
