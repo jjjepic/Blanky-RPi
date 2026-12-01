@@ -344,7 +344,7 @@ Rectangle {
                                 active: panel.stateValue(componentKey) === 1
                                 stateUnknown: panel.stateValue(componentKey) < 0 && !panel.cylinderAdvanceInactive(componentKey)
                                 statePending: panel.pending(componentKey)
-                                stateText: panel.toggleStateText(componentKey, panel.t("forward"), "OFF")
+                                stateText: panel.toggleStateText(componentKey, panel.t("forward"), panel.t("backward"))
                                 showToolTip: false
                                 iconColor: panel.accentColor
                                 textColor: panel.textColor

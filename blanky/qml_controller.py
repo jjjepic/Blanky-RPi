@@ -1775,8 +1775,7 @@ class BlankyController(QObject):
                 continue
             color = self._event_visual_color(str(event.get("command") or ""), bool(event.get("accepted")))
             time = html.escape(str(event.get("time") or ""))
-            rows.append(f"<p style='margin:0 0 6px 0;'><span style='color:{color};'>{time}</span>"
-                        f" &nbsp; {html.escape(detail)}</p>")
+            rows.append(f"<p style='margin:0 0 6px 0;color:{color};'>{time} &nbsp; {html.escape(detail)}</p>")
         return "".join(rows)
 
     def _event_status_label(self, event: dict) -> str:
