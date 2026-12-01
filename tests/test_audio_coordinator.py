@@ -3,6 +3,7 @@ import time
 import unittest
 
 from blanky.audio_coordinator import AudioCoordinator
+from blanky.audio_diagnostics import cancel_reason
 from blanky.audio_messages import command_group_key, operational_speech
 
 
@@ -77,11 +78,13 @@ class CoordinatorTests(unittest.TestCase):
     def test_active_playback_is_interrupted_before_capture(self):
         playing = threading.Event()
         stopped = threading.Event()
+        reasons = []
 
         def long_play(path, cancel, started):
             started()
             playing.set()
             cancel.wait(2)
+            reasons.append(cancel_reason(cancel))
             stopped.set()
             return False
 
@@ -90,10 +93,37 @@ class CoordinatorTests(unittest.TestCase):
                                         lambda *args: self.delivered.append(args))
         self.submit("antiga")
         self.assertTrue(playing.wait(1))
-        self.manager.begin_capture()
-        self.assertTrue(self.manager.wait_for_quiet(1))
+        with self.assertLogs("blanky.audio_coordinator", level="INFO") as logs:
+            self.manager.begin_capture(reason="startVoice")
+            self.assertTrue(self.manager.wait_for_quiet(1))
         self.assertTrue(stopped.is_set())
+        self.assertEqual(reasons, ["startVoice"])
+        self.assertTrue(any("stage=playing reason=startVoice" in entry for entry in logs.output))
         self.manager.end_capture()
+
+    def test_flushing_the_queue_does_not_interrupt_the_reply_already_playing(self):
+        playing = threading.Event()
+        finish = threading.Event()
+        tokens = []
+
+        def play(path, cancel, started):
+            started()
+            tokens.append(cancel)
+            playing.set()
+            finish.wait(1)
+            return not cancel.is_set()
+
+        self.manager.close()
+        self.manager = AudioCoordinator(self.synth, play, lambda *args: self.states.append(args),
+                                        lambda *args: self.delivered.append(args))
+        try:
+            self.submit("resposta em curso")
+            self.assertTrue(playing.wait(1))
+            self.manager.cancel_pending(reason="_stop_and_flush_audio:reset")
+            self.assertFalse(tokens[0].is_set())
+        finally:
+            finish.set()
+        self.assertTrue(self.manager.wait_for_quiet(1))
 
     def test_same_priority_keeps_event_order_when_tts_finishes_out_of_order(self):
         entered = threading.Event()
@@ -242,6 +272,7 @@ class CoordinatorTests(unittest.TestCase):
     def test_critical_warning_preempts_operational_playback(self):
         first_started = threading.Event()
         interrupted = threading.Event()
+        reasons = []
 
         def slow_operational(path, cancel, started):
             with open(path, "rb") as handle:
@@ -251,6 +282,7 @@ class CoordinatorTests(unittest.TestCase):
             if text == "operacional":
                 first_started.set()
                 if cancel.wait(1):
+                    reasons.append(cancel_reason(cancel))
                     interrupted.set()
                     return False
             return True
@@ -264,6 +296,7 @@ class CoordinatorTests(unittest.TestCase):
         self.submit("pergunta", priority="critical")
         self.assertTrue(interrupted.wait(1))
         self.assertTrue(wait_for(lambda: "pergunta" in self.played))
+        self.assertEqual(reasons, ["critical_preemption_by_2"])
 
     def test_critical_warning_waits_for_capture_without_disappearing(self):
         self.manager.begin_capture()

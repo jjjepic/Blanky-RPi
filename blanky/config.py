@@ -1,5 +1,6 @@
 import os
 import math
+import sys
 
 from blanky.opcua_nodes import PHYSICAL_SENSOR_INPUTS, RECEIVE_NAMESPACE_URI
 
@@ -105,6 +106,14 @@ def _audio_env_float(name: str, default: float, minimum: float, maximum: float) 
 AUDIO_GROUP_WINDOW_SECONDS = _audio_env_float("BLANKY_AUDIO_GROUP_WINDOW_SECONDS", 0.30, 0.05, 1.0)
 AUDIO_GROUP_MAX_WAIT_SECONDS = _audio_env_float("BLANKY_AUDIO_GROUP_MAX_WAIT_SECONDS", 0.85, 0.10, 2.0)
 AUDIO_TTS_CACHE_ENTRIES = int(_audio_env_float("BLANKY_AUDIO_TTS_CACHE_ENTRIES", 8, 0, 16))
+AUDIO_OUTPUT_BACKEND = os.environ.get(
+    "BLANKY_AUDIO_OUTPUT_BACKEND", "aplay" if sys.platform.startswith("linux") else "portaudio"
+).strip().lower()
+AUDIO_ALSA_DEVICE = os.environ.get("BLANKY_AUDIO_ALSA_DEVICE", "default").strip() or "default"
+AUDIO_PORTAUDIO_DEVICE = os.environ.get(
+    "BLANKY_AUDIO_PORTAUDIO_DEVICE", "default" if sys.platform.startswith("linux") else ""
+).strip()
+AUDIO_SPEECH_LEAD_SECONDS = _audio_env_float("BLANKY_AUDIO_SPEECH_LEAD_SECONDS", 0.50, 0.0, 2.0)
 
 AUDIO_DIR = "audio"
 INPUT_WAV = os.path.join(AUDIO_DIR, "input.wav")

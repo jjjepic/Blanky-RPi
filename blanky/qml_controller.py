@@ -13,6 +13,7 @@ from PySide6.QtGui import QFont, QFontMetricsF
 from blanky.audio_service import (
     apply_audio_input_preset,
     audio_info,
+    close_audio_output,
     get_audio_input_preset,
     get_audio_input_settings,
     get_audio_output_volume,
@@ -828,7 +829,6 @@ class BlankyController(QObject):
         if voice not in get_tts_voice_options(self._language):
             return
         preview = self._tr("voice_preview", voice=voice.capitalize())
-        self._stop_and_flush_audio()
         self._audio.submit(preview, voice=voice, speed=self._tts_speed,
                            language=self._language, priority="requested", remember=False)
 
@@ -876,8 +876,8 @@ class BlankyController(QObject):
 
     @Slot()
     def testBeep(self):
-        self._stop_and_flush_audio()
-        threading.Thread(target=play_beep, name="blanky-test-beep", daemon=True).start()
+        if not self._listening:
+            threading.Thread(target=play_beep, name="blanky-test-beep", daemon=True).start()
 
     @Slot(str)
     def setAudioInputPreset(self, preset: str):
@@ -947,9 +947,9 @@ class BlankyController(QObject):
         update_audio_input_settings(noise_reduction_enabled=bool(enabled))
         self._sync_audio_input_state()
 
-    def _stop_and_flush_audio(self):
+    def _stop_and_flush_audio(self, reason: str, *, interrupt: bool = False):
         self._interaction_generation += 1
-        self._audio.cancel_pending()
+        self._audio.cancel_pending(reason=f"_stop_and_flush_audio:{reason}", interrupt=interrupt)
 
     def _trigger_factor_to_sensitivity(self, factor: float) -> float:
         clamped = max(self._SENSITIVITY_FACTOR_MIN, min(self._SENSITIVITY_FACTOR_MAX, float(factor)))
@@ -1179,7 +1179,7 @@ class BlankyController(QObject):
 
     @Slot()
     def resetSystem(self):
-        self._stop_and_flush_audio()
+        self._stop_and_flush_audio("reset")
         _, response = self._bridge.reset_system(self._language, source="button")
         self._set_recognized(self._tr("system_reset"))
         self._set_status(self._tr("system_reset_status"))
@@ -1188,7 +1188,7 @@ class BlankyController(QObject):
 
     @Slot()
     def shutdownApplication(self):
-        self._stop_and_flush_audio()
+        self._stop_and_flush_audio("shutdown", interrupt=True)
         self._bridge.shutdown_system(self._language, source="button")
         self._set_recognized(self._tr("system_shutdown"))
         self._set_status(self._tr("shutting_down_status"))
@@ -1299,7 +1299,7 @@ class BlankyController(QObject):
 
         try:
             self._interaction_generation += 1
-            self._audio.begin_capture()
+            self._audio.begin_capture(reason="startVoice")
             self._wakeword.set_paused(True)
             self._set_listening(True)
             self._set_recognized(self._tr("voice_prompt"))
@@ -2221,13 +2221,14 @@ class BlankyController(QObject):
                 detail = operator_message(ev, self._language) or self._localized_event_detail(ev)
                 self._set_recognized(detail)
                 if ev.get("reason") not in {"superseded", "superseded_by_stop"}:
-                    self._enqueue_tts(detail, priority="critical", localized={
+                    self._enqueue_tts(detail, priority="critical" if ev.get("command") == "STOP" else "requested", localized={
                         lang: operator_message(ev, lang) or str(ev.get(f"detail_{lang}") or detail)
                         for lang in ("pt", "en")})
 
     @Slot()
     def shutdown(self):
         self._audio.close()
+        close_audio_output()
         try:
             self._wakeword.stop()
         except Exception:
