@@ -8,7 +8,7 @@ Blanky is an assistive interface for controlling a simulated industrial cell. It
 
 - Natural-language voice control.
 - One or more Text-Bot commands.
-- Direct controls for the system, modes, motors, cylinders, lights and robot.
+- Direct controls for the system, modes, motors, cylinders, lights and pickup requests.
 - Mobile-phone commands through MQTT.
 - Validated commands forwarded to the PLC through OPC UA.
 - Events, audio diagnostics and CSV/PDF exports.
@@ -43,6 +43,8 @@ In Offline recognition, "advance cylinder A" selects the cylinder rather than st
 
 Voice recognition needs OpenAI to transcribe audio. If Online interpretation fails after transcription, it tries the Offline interpreter. Without the AI service for transcription, voice cannot handle requests; direct controls, MQTT and Text-Bot Offline stay available.
 
+`Activate fast mode` selects the operating mode. Say `Speak faster` or `Speak more slowly` to change speech speed. `Request pickup on Conveyor 2` means the same as `Send the robot to metal`; Conveyor 3 corresponds to `Send the robot to non-metal`. The shortcut in the top-right corner of the recognition card opens the audio diagnostic log.
+
 Speech now uses one coordinator: synthesis does not block the interface, a new recording interrupts stale speech before capture, and nearby button/phone confirmations can be grouped. Spoken acceptance confirms only that a **request was accepted**, never a physical position. Requested replies, critical warnings and operational confirmations have separate priorities. **Repeat answer** uses the last speech that actually started, with the current voice, speed and language. TTS/playback failures appear in Audio Diagnostics. See the [Raspberry Pi validation checklist (Portuguese)](AUDIO_VALIDATION_PT.md).
 
 ## Status questions
@@ -55,7 +57,7 @@ You can also ask about groups: `Which motors are on?`, `Which cylinders are exte
 
 Try `Set the volume to 60`, `Increase the volume`, `Speak more slowly`, `Change the voice to Coral`, `Switch to light theme` or `Larger text`. You can also change language, color profile, audio profile, animations, display scale and Text-Bot Online/Offline mode. These preferences work even when the system is stopped, use the same limits as the interface controls, and are logged as `Setting`. They never send anything to the PLC. MQTT/OPC UA parameters and the OpenAI key can only be changed in the Settings menu.
 
-Questions work while the system is stopped, are logged as `Query`, and never send commands to the PLC. Component status is the last state accepted by Blanky; a return signal may confirm a command, **not physical position**. An OpenAI key alone does not guarantee service availability.
+Questions work while the system is stopped, are logged as `Query`, and never send commands to the PLC. In synchronized mode, displayed status comes from PLC-reported returns, never just the last accepted request. In test mode, answers explicitly identify local, unconfirmed state. Motors and lights reflect logical outputs; A/B use end-position sensors; C/D only confirm extension, not retraction. An OpenAI key alone does not guarantee service availability.
 
 ## Settings
 
@@ -63,6 +65,12 @@ The gear button opens two areas:
 
 - `Audio and Microphone`: profiles, capture, filters, manual adjustments and diagnostics.
 - `Communications and AI`: automatic connection status, MQTT address, port, topic prefix, OPC UA endpoint and a temporary OpenAI key.
+
+In **Communications and AI**, the **Control mode** switch selects **Synchronized PLC** (the startup default, based on return signals) or **Local test** (immediate local state and response, even without a PLC). The header and Operation Panel identify the mode. **Warning:** test-mode commands are still sent to the PLC whenever OPC UA is connected, and existing MQTT command topics remain active; both may actuate the machine. Local state does not prove that this happened. Events and `state_quality/*` mark the state `local`, except a real PLC error signal, which remains visible and blocks commands. `monitor/control_mode` publishes `test` or `plc`. Turn off the switch to return to PLC state; pending requests must finish first. The mode is not persisted across restarts.
+
+In test mode, C/D extension and robot pickup requests use a two-second local/MQTT pulse, after which the button becomes inactive so another request can be made. This **does not confirm physical retraction**. OPC UA keeps its normal 0.3-second pulse, and C/D still have no dedicated OPC UA retract command. In synchronized mode, C/D show `Extended` while the extension signal is active, `Retracted` when it is inactive, and `? Unknown` when no valid reading is available. Without a published and configured retraction sensor, `Retracted` only indicates that the extension signal is inactive.
+
+Under **Appearance and accessibility**, choose the **Event view**: **Simple** for plain text, **Compact** for a table with one row per request plus PLC state changes, or **Detailed** for all stages and received state changes. Changes without a matching request use **PLC** as their source, whether initiated by the HMI or by the PLC. These changes also appear in OPC UA diagnostics without write or response timings. The table headings stay fixed next to the export buttons. All views share the same history, and exports include the full log.
 
 Connection fields start locked. Use the pencil icon to unlock them, then apply your changes. MQTT reconnects automatically; changing the OPC UA endpoint reconnects the persistent client to the new server.
 
@@ -72,9 +80,15 @@ In the Communications cards, `OpenAI` replaces only the `MQTT Base` display; the
 
 Blanky uses `asyncua` to send the existing `ns=4` commands and observe all 25 return signals in the `OPC UA Receber` map (currently `ns=5`, identifiers `i=2` through `i=26`). The receive namespace index is resolved from the URI `http://OPC UA Receber`; set `BLANKY_OPCUA_RECEIVE_NAMESPACE_URI` if the PLC uses another URI. The connection stays active without commands, using subscriptions or periodic reads if subscriptions are unavailable.
 
-Return signals are kept separate from the local operating state. Some are pulses or processing acknowledgements, not physical position feedback. In particular, the current C/D nodes indicate an advance command, not the magnetic sensors `S_C0`/`S_C1`/`S_D0`/`S_D1` (`%I2.0` through `%I2.3`). Their OPC UA node IDs must not be guessed; they still need to be exposed/mapped by the PLC. Once available, set `BLANKY_OPCUA_CYL_C_RETRACTED_NODE`, `BLANKY_OPCUA_CYL_C_ADVANCED_NODE`, `BLANKY_OPCUA_CYL_D_RETRACTED_NODE` and `BLANKY_OPCUA_CYL_D_ADVANCED_NODE` (values such as `ns=N;i=ID`). Without these variables, the sensors are not read. The C/D one-second actuation timer belongs in the PLC Maquete logic, not the Blanky OPC UA client.
+Commands travel Blanky → OPC UA write on PLC Send&Receive → DB100 → TSEND_C/TRCV_C → PLC Maquete. Returns travel back from the machine's DB4 through the 25 `OPC UA Receber` nodes. Synchronized mode does not wait for the first return read before sending: you can issue Start with unknown state if OPC UA is connected. Pending start and mode requests can unlock the next controls, but do not change displayed state. Only PLC feedback updates those states, including changes triggered by the HMI or automatic cycle. Loss of OPC UA communication invalidates current values; reconnection establishes a fresh baseline before reporting changes.
 
-The OPC UA card displays the most recent write or PLC-return-signal duration. A completed write means the OPC UA server responded; a return signal means Blanky observed that signal. Neither proves that the actuator reached its physical endpoint.
+The event history distinguishes accepted request, queueing, OPC UA write, observed state and timeout/error. An observed state is **not an individual ACK** and cannot prove that a specific request caused the change. A connected OPC UA server and active subscription cannot, without a separate heartbeat, prove that the TCP link between PLCs is fresh. Inconsistent complementary signals are unconfirmed, not invented `OFF` values. Motors and lights are logical outputs; A/B use extend/retract sensors; C/D DBX2.0/DBX2.1 now reflect advanced-position sensors `S_C1`/`S_D1`. `FALSE` for C/D does not prove retraction. No new sensor NodeIds are assumed.
+
+Blanky can request C/D extension only in this version. Retraction through speech, Text-Bot, buttons or MQTT is rejected and never written to the PLC. Technical names `ROBOT_TO_METAL` and `ROBOT_TO_NONMETAL` remain for compatibility but mean manual pickup requests on Conveyors 2 and 3; no physical robot is operating. The PLC remains responsible for resetting C/D on leaving manual mode or entering STOP/error.
+
+The OPC UA card displays the latest write or return-signal observation time. A completed write means the OPC UA server responded; an observed signal does not establish individual command causation. The 300 ms pulse remains a starting point, with a `FALSE` reset attempted after failures and queued stale requests discarded on reconnection. A return-only failure no longer clears the send queue in test mode; a transport loss or endpoint change still does. This does not guarantee that every pulse crosses TSEND_C while it is busy; such a guarantee needs an additional PLC-side acknowledgement protocol. Before testing actuators, run the read-only OPC UA check with `python tools/diagnose_plc_opcua.py --url <endpoint>` and follow [the laboratory validation procedure](PLC_VALIDATION_PT.md).
+
+Run hardware-free tests with `python -m unittest discover -s tests -q`. OPC UA integration tests require `asyncua`; simulated feedback, command and failure tests do not require a physical PLC.
 
 ### Comparing `opcua` and `asyncua`
 

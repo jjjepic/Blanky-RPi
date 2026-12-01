@@ -58,11 +58,11 @@ TOPIC_FALSE_TO_COMMAND: Dict[str, str] = {
     "mqtt_motor_3": "MOTOR_3_OFF",
     "mqtt_cyl_a": "CYL_A_RETRACT",
     "mqtt_cyl_b": "CYL_B_RETRACT",
-    "mqtt_cyl_c": "CYL_C_RETRACT",
-    "mqtt_cyl_d": "CYL_D_RETRACT",
     "mqtt_green": "GREEN_OFF",
     "mqtt_red": "RED_OFF",
 }
+
+PHONE_MOMENTARY_TOPICS = {"mqtt_cyl_c": "cyl_c", "mqtt_cyl_d": "cyl_d"}
 
 
 def topic_for_command(command: str) -> Optional[str]:

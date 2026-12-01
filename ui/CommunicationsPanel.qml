@@ -27,6 +27,7 @@ Rectangle {
     readonly property real readabilityScale: panel.controller ? panel.controller.appearanceTextScale : 1.0
     property var stateMap: ({})
     property var detailsMap: ({})
+    signal logsRequested(string channel)
     readonly property bool compact: panel.height < 300
     readonly property int cardHeight: compact ? 47 : 58
     readonly property int contentSpacing: Math.round((compact ? 5 : 8) * (readabilityScale > 1 ? 1.10 : 1.0))
@@ -173,7 +174,13 @@ Rectangle {
                 ]
 
                 Rectangle {
+                    id: commCard
+                    objectName: "communicationCard_" + modelData.key
                     readonly property string communicationStatus: panel.stateFor(modelData.key)
+                    readonly property color stateAccent: panel.stateColor(communicationStatus)
+                    readonly property bool strongHover: cardMouse.containsMouse && panel.controller && panel.controller.hoverAnimationsEnabled
+                    readonly property real hoverLuminance: 0.2126 * stateAccent.r + 0.7152 * stateAccent.g + 0.0722 * stateAccent.b
+                    readonly property color hoverText: hoverLuminance > 0.62 ? "#101010" : "#ffffff"
                     Layout.column: (modelData.key === "openai" || modelData.key === "mqtt_phone") ? 1 : 0
                     Layout.row: (modelData.key === "mqtt_phone" || modelData.key === "opcua") ? 1 : 0
                     Layout.fillWidth: true
@@ -181,9 +188,17 @@ Rectangle {
                     Layout.preferredHeight: panel.compact ? 62 : 70
                     Layout.minimumHeight: panel.compact ? 58 : 66
                     radius: 9
-                    color: panel.panelAltColor
-                    border.color: panel.stateColor(communicationStatus)
-                    border.width: 1
+                    color: strongHover ? stateAccent : (cardMouse.containsMouse ? panel.panelColor : panel.panelAltColor)
+                    border.color: activeFocus ? panel.accentColor : strongHover ? Qt.lighter(stateAccent, 1.12) : stateAccent
+                    border.width: activeFocus || strongHover ? 2 : 1
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData.label + " · " + panel.stateText(communicationStatus)
+                    Accessible.description: panel.t("openCommunicationLogs")
+                    Accessible.onPressAction: panel.logsRequested(modelData.key)
+                    Keys.onReturnPressed: panel.logsRequested(modelData.key)
+                    Keys.onSpacePressed: panel.logsRequested(modelData.key)
+                    Behavior on color { ColorAnimation { duration: 140 } }
 
                     ColumnLayout {
                         anchors.fill: parent
@@ -225,9 +240,11 @@ Rectangle {
 
                             Label {
                                 text: modelData.label.toUpperCase()
-                                color: panel.textColor
+                                color: commCard.strongHover ? commCard.hoverText : panel.textColor
                                 font.pixelSize: Math.round((panel.compact ? 11 : 13) * panel.readabilityScale)
                                 font.bold: true
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
@@ -235,8 +252,9 @@ Rectangle {
                             }
 
                             Rectangle {
+                                objectName: "commBadge_" + modelData.key
                                 Layout.preferredHeight: panel.compact ? 24 : 28
-                                Layout.preferredWidth: Math.min(panel.compact ? 96 : 112, stateLabel.implicitWidth + (panel.compact ? 18 : 22))
+                                Layout.preferredWidth: Math.min(commCard.width * 0.60, stateLabel.implicitWidth + (panel.compact ? 18 : 22))
                                 radius: 7
                                 color: panel.stateSurfaceColor(communicationStatus)
                                 border.color: panel.stateColor(communicationStatus)
@@ -244,6 +262,7 @@ Rectangle {
 
                                 Label {
                                     id: stateLabel
+                                    objectName: "commBadgeText_" + modelData.key
                                     anchors.centerIn: parent
                                     text: panel.stateGlyph(communicationStatus) + " " + panel.stateText(communicationStatus).toUpperCase()
                                     color: panel.stateColor(communicationStatus)
@@ -264,13 +283,13 @@ Rectangle {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 1
-                            color: panel.stateColor(communicationStatus)
+                            color: commCard.strongHover ? commCard.hoverText : commCard.stateAccent
                             opacity: panel.dark ? 0.72 : 0.58
                         }
 
                         Label {
                             text: panel.detailFor(modelData.key)
-                            color: panel.mutedText
+                            color: commCard.strongHover ? commCard.hoverText : panel.mutedText
                             font.pixelSize: Math.round((panel.compact ? 11 : 12) * panel.readabilityScale)
                             font.bold: true
                             elide: Text.ElideRight
@@ -280,6 +299,14 @@ Rectangle {
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
+                    }
+
+                    MouseArea {
+                        id: cardMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: panel.logsRequested(modelData.key)
                     }
                 }
             }

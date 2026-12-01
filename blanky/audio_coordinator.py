@@ -27,6 +27,7 @@ class SpeechJob:
     sequence: int
     remember: bool = True
     localized: dict[str, str] = field(default_factory=dict)
+    control_keys: frozenset[str] = field(default_factory=frozenset)
     cancel: threading.Event = field(default_factory=threading.Event)
     created_at: float = field(default_factory=time.monotonic)
 
@@ -87,7 +88,8 @@ class AudioCoordinator:
                 self._group_updated = now
                 self._schedule_group_locked()
             else:
-                self._create_job_locked(text, voice, speed, language, priority, remember, localized)
+                self._create_job_locked(text, voice, speed, language, priority, remember, localized,
+                                        frozenset({group_key}) if group_key else frozenset())
 
     def _schedule_group_locked(self):
         if self._group_timer:
@@ -132,12 +134,12 @@ class AudioCoordinator:
         if self._group_timer:
             self._group_timer.cancel()
             self._group_timer = None
-        self._create_job_locked(text, voice, speed, language, "operational", True, translations)
+        self._create_job_locked(text, voice, speed, language, "operational", True, translations, frozenset(seen))
 
-    def _create_job_locked(self, text, voice, speed, language, priority, remember, localized):
+    def _create_job_locked(self, text, voice, speed, language, priority, remember, localized, control_keys):
         self._sequence += 1
         job = SpeechJob(text, voice, float(speed), language, PRIORITY[priority],
-                        self._generation, self._sequence, remember, localized)
+                        self._generation, self._sequence, remember, localized, control_keys)
         self._inflight[job.sequence] = job
         executor = self._urgent_executor if job.priority >= PRIORITY["requested"] else self._normal_executor
         executor.submit(self._synthesize_job, job)
@@ -173,7 +175,8 @@ class AudioCoordinator:
                     return
                 heapq.heappush(self._ready, (-job.priority, job.sequence, job, path))
                 path = ""
-                if self._active and job.priority > self._active.priority:
+                if (self._active and job.priority == PRIORITY["critical"]
+                        and job.priority > self._active.priority):
                     self._active.cancel.set()
                 self._condition.notify_all()
         except Exception as exc:
@@ -202,11 +205,13 @@ class AudioCoordinator:
                     if remaining > 0:
                         self._condition.wait(timeout=remaining)
                         continue
-                    for job in earlier:
-                        if job.created_at + self._order_wait <= time.monotonic():
-                            job.cancel.set()
-                            self._report("stale", "TTS: older response exceeded ordering deadline")
-                    continue
+                    # Discard only operational feedback that a newer update fully replaces.
+                    if candidate.priority == PRIORITY["operational"]:
+                        for job in earlier:
+                            if (job.created_at + self._order_wait <= time.monotonic()
+                                    and job.control_keys and job.control_keys <= candidate.control_keys):
+                                job.cancel.set()
+                                self._report("stale", "TTS: superseded operational response exceeded ordering deadline")
                 _, _, job, path = heapq.heappop(self._ready)
                 if job.generation != self._generation:
                     self._unlink(path)

@@ -1,7 +1,9 @@
 import types
+import threading
 import unittest
 
 from blanky.mqtt_monitor import health_monitor_updates, state_monitor_updates
+from blanky.communication_logs import SessionActivity
 from blanky.mqtt_topics import COMMAND_TO_TOPIC
 
 try:
@@ -39,8 +41,8 @@ class MonitorPayloadTests(unittest.TestCase):
     def test_component_text_is_localized_and_separate_from_commands(self):
         state = _state(motor_1=1, cyl_c=1, light_green=1, robot_metal=1)
         expected = {
-            "motor_1": "Ligado", "cyl_c": "Avanço solicitado", "light_green": "Acesa",
-            "robot_metal": "Destino: peças metálicas",
+            "motor_1": "Ligado", "cyl_c": "Avançado", "light_green": "Acesa",
+            "robot_metal": "Pedido de recolha no Tapete 2",
         }
         for key, label in expected.items():
             with self.subTest(key=key):
@@ -50,7 +52,12 @@ class MonitorPayloadTests(unittest.TestCase):
                 self.assertTrue(all(name.startswith("monitor/") for name in updates))
                 self.assertFalse(set(updates) & set(COMMAND_TO_TOPIC.values()))
         state["robot_metal"] = 0
-        self.assertEqual(state_monitor_updates(state, "robot_metal")["monitor/pt/robot"], "Sem destino ativo")
+        self.assertEqual(state_monitor_updates(state, "robot_metal")["monitor/pt/robot"], "Sem pedido de recolha")
+
+    def test_test_mode_monitor_text_is_marked_local(self):
+        updates = state_monitor_updates(_state(start=1, motor_1=1), "motor_1", local=True)
+        self.assertEqual(updates["monitor/pt/motor_1"], "Local: Ligado")
+        self.assertEqual(updates["monitor/en/motor_1"], "Local: On")
 
     def test_opcua_connection_and_feedback_are_not_conflated(self):
         topics = health_monitor_updates({"opcua_connected": True, "opcua_feedback_active": False})
@@ -94,6 +101,7 @@ class FakeClient:
 class MonitorBridgeTests(unittest.TestCase):
     def _bridge(self):
         bridge = object.__new__(MQTTBridge)
+        bridge._mqtt_activity = SessionActivity()
         bridge.enabled = True
         bridge._connected = True
         bridge._topic_prefix = "blanky"
@@ -106,11 +114,18 @@ class MonitorBridgeTests(unittest.TestCase):
         bridge._echo_suppression = {}
         bridge._mobile_text_handler = None
         bridge._events = []
+        bridge._lock = threading.Lock()
         bridge._next_event_id = 1
         bridge._event_generation = 0
         bridge._last_mqtt_panel_rx = 0.0
+        bridge._last_monitor_sync = float("-inf")
+        bridge._control_mode = "plc"
+        bridge._pending_commands = {}
+        bridge._test_pulses = {}
         bridge._opcua = types.SimpleNamespace(health=lambda: {"connected": False}, enqueue_command=lambda *a, **k: None)
         bridge.state = _state()
+        bridge.state_quality = {key: "confirmed" for key in bridge.state}
+        bridge._synchronize_plc = lambda: None
         bridge.client = FakeClient()
         return bridge
 
@@ -134,10 +149,10 @@ class MonitorBridgeTests(unittest.TestCase):
 
         bridge._add_event("START", "voice", True, "Iniciado.")
         published = {topic: value for topic, value, _ in bridge.client.messages}
-        self.assertEqual(published["blanky/monitor/pt/last_message"], "Iniciado.")
+        self.assertIn("colocado na fila", published["blanky/monitor/pt/last_message"])
         self.assertEqual(published["blanky/monitor/last_event_status"], "ok")
 
-    def test_connect_publishes_presence_and_only_subscribes_commands(self):
+    def test_connect_publishes_presence_and_subscribes_to_monitor_sync(self):
         bridge = self._bridge()
         bridge._connected = False
         bridge._on_connect(bridge.client, None, None, 0)
@@ -146,9 +161,47 @@ class MonitorBridgeTests(unittest.TestCase):
         self.assertEqual(published["blanky/monitor/pt/last_message"], "Sem atividade.")
         self.assertEqual(published["blanky/monitor/last_event_status"], "none")
         self.assertEqual(published["blanky/monitor/opcua"], "disconnected")
-        self.assertTrue(all(topic.startswith(("blanky/mqtt_", "blanky/textbot/")) for topic in bridge.client.subscriptions))
+        self.assertTrue(all(topic.startswith(("blanky/mqtt_", "blanky/textbot/")) or topic == "blanky/monitor/sync"
+                            for topic in bridge.client.subscriptions))
         self.assertIn("blanky/textbot/online", bridge.client.subscriptions)
         self.assertIn("blanky/textbot/offline", bridge.client.subscriptions)
+        self.assertIn("blanky/monitor/sync", bridge.client.subscriptions)
+        self.assertEqual(bridge.mqtt_activity_records()[-1]["status"], "connected")
+        bridge._on_disconnect(bridge.client, None, 1)
+        self.assertEqual(bridge.mqtt_activity_records()[-1]["status"], "disconnected")
+
+    def test_late_phone_sync_republishes_current_retained_state_without_commands(self):
+        bridge = self._bridge()
+        bridge.state.update(start=1, mode_manual=1, motor_1=1, cyl_a=None)
+        bridge.state_quality["cyl_a"] = "unavailable"
+        bridge.process_command = lambda *args, **kwargs: self.fail("Sync must never dispatch a command")
+        bridge.publish_monitor_health(bridge.health())
+        bridge.client.messages.clear()
+        message = types.SimpleNamespace(topic="blanky/monitor/sync", payload=b"sync", retain=False)
+        bridge._on_message(bridge.client, None, message)
+        published = {topic: value for topic, value, _ in bridge.client.messages}
+        self.assertEqual(published["blanky/state/start"], "1")
+        self.assertEqual(published["blanky/state/motor_1"], "1")
+        self.assertEqual(published["blanky/state/cyl_a"], "unknown")
+        self.assertEqual(published["blanky/state_quality/cyl_a"], "unavailable")
+        self.assertEqual(published["blanky/monitor/mode"], "manual")
+        self.assertEqual(published["blanky/monitor/pt/motor_1"], "Ligado")
+        self.assertEqual(published["blanky/monitor/opcua"], "disconnected")
+        self.assertEqual(published["blanky/monitor/availability"], "online")
+        self.assertTrue(all(options["retain"] for _, _, options in bridge.client.messages))
+        self.assertFalse(any(topic.startswith("blanky/mqtt_") for topic in published))
+
+        bridge.client.messages.clear()
+        bridge._on_message(bridge.client, None, message)
+        self.assertEqual(bridge.client.messages, [])
+        self.assertEqual([row["operation"] for row in bridge.mqtt_activity_records()], ["sync"])
+        bridge._last_monitor_sync = float("-inf")
+        message.retain = True
+        bridge._on_message(bridge.client, None, message)
+        message.retain = False
+        message.payload = b"1"
+        bridge._on_message(bridge.client, None, message)
+        self.assertEqual(bridge.client.messages, [])
 
     def test_phone_text_is_dispatched_without_replaying_retained_requests(self):
         bridge = self._bridge()
@@ -180,6 +233,9 @@ class MonitorBridgeTests(unittest.TestCase):
         bridge._on_message(bridge.client, None, message)
         self.assertEqual(len(received), 2)
         self.assertEqual(bridge.client.messages[-2][1], "Escreve um pedido até 1000 caracteres.")
+        history = bridge.mqtt_activity_records()
+        self.assertEqual([row["status"] for row in history], ["received", "received", "rejected", "rejected", "rejected"])
+        self.assertNotIn("modo manual", str(history))
 
     def test_phone_route_reports_online_fallback(self):
         bridge = self._bridge()
@@ -195,7 +251,7 @@ class MonitorBridgeTests(unittest.TestCase):
         bridge.client.messages.clear()
         bridge._on_connect(bridge.client, None, None, 0)
         published = {topic: value for topic, value, _ in bridge.client.messages}
-        self.assertEqual(published["blanky/monitor/pt/last_message"], "Iniciado.")
+        self.assertIn("colocado na fila", published["blanky/monitor/pt/last_message"])
         self.assertEqual(published["blanky/monitor/last_event_status"], "ok")
         self.assertEqual(published["blanky/monitor/pt/phone_textbot_response"], "Primeiro, inicie o sistema.")
 

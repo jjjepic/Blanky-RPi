@@ -27,6 +27,10 @@ class OpenAiActivityTests(unittest.TestCase):
         self.assertEqual(result["last"]["operation"], "TTS")
         self.assertFalse(result["last"]["ok"])
         self.assertNotIn("private API detail", str(result))
+        history = openai_activity.request_history()
+        self.assertEqual([(row["operation"], row["status"]) for row in history], [("STT", "ok"), ("TTS", "failed")])
+        self.assertTrue(all(row["duration_ms"] >= 0 for row in history))
+        self.assertNotIn("private API detail", str(history))
 
     def test_tts_uses_selected_speed_and_natural_pt_instructions(self):
         fake_openai = types.ModuleType("openai")

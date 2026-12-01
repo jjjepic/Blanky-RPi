@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Window
@@ -71,6 +72,10 @@ ApplicationWindow {
     property var ttsVoiceModel: blanky.ttsVoiceOptions ? blanky.ttsVoiceOptions.split("|") : []
     property var stateMap: ({})
     property var commStateMap: ({})
+    readonly property string eventViewMode: blanky.eventViewMode
+    readonly property var eventViewModes: ["simple", "compact", "technical"]
+    readonly property var eventViewNames: [t("eventViewSimple"), t("eventViewCompact"), t("eventViewTechnical")]
+    readonly property bool tabularEvents: eventViewMode !== "simple"
     property bool popupBackdropVisible: false
     property bool systemTransitionActive: false
     property string systemTransitionAction: ""
@@ -106,16 +111,6 @@ ApplicationWindow {
     function hoverForeground(accent) {
         var luminance = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b
         return luminance > 0.62 ? "#101010" : "#ffffff"
-    }
-
-    function eventsHeaderText() {
-        if (blanky.language === "en")
-            return "ID    | Time     | Source     | Command            | State     | Description"
-        return "ID    | Hora     | Origem     | Comando            | Estado    | Descri\u00e7\u00e3o"
-    }
-
-    function eventsHeaderDivider() {
-        return "----- | -------- | ---------- | ------------------ | --------- | --------------------------------------------------------"
     }
 
     function t(key, values) {
@@ -363,14 +358,14 @@ ApplicationWindow {
                 { icon: "\u2699", color: root.accentColor, title: pt ? "Controlar motores" : "Control motors", code: "MOTOR_n_ON / MOTOR_n_OFF", input: pt ? "ligar motor 1" : "turn on motor 1", description: pt ? "Liga ou desliga o motor indicado." : "Turns the selected motor on or off.", examples: pt ? "ligar motor 1 · desligar motor 2 · ativar motor 3" : "turn on motor 1 · disable motor 2 · start motor 3" }
             ]},
             { title: pt ? "Cilindros" : "Cylinders", commands: [
-                { icon: "\u25B0", color: root.accentColor, title: pt ? "Controlar cilindros" : "Control cylinders", code: "CYL_X_EXTEND / CYL_X_RETRACT", input: pt ? "ligar cilindro A" : "turn on cylinder A", description: pt ? "Avan\u00e7a ou recolhe o cilindro indicado." : "Extends or retracts the selected cylinder.", examples: pt ? "avan\u00e7ar cilindro A · recolher cilindro B · cilindro C recuar" : "extend cylinder A · retract cylinder B · cylinder C back" }
+                { icon: "\u25B0", color: root.accentColor, title: pt ? "Controlar cilindros" : "Control cylinders", code: "CYL_X_EXTEND / CYL_X_RETRACT", input: pt ? "ligar cilindro A" : "turn on cylinder A", description: pt ? "A/B avançam e recolhem; C/D só aceitam avanço. O recuo de C/D não é confirmado." : "A/B extend and retract; C/D only accept extension. C/D retraction is unconfirmed.", examples: pt ? "avançar cilindro A · recolher cilindro B · avançar cilindro C" : "extend cylinder A · retract cylinder B · extend cylinder C" }
             ]},
             { title: pt ? "Luzes" : "Lights", commands: [
                 { icon: "\u25CF", color: root.successColor, title: pt ? "Luz verde" : "Green light", code: "GREEN_ON / GREEN_OFF", input: pt ? "ligar luz verde" : "turn on green light", description: pt ? "Liga ou desliga a luz verde." : "Turns the green light on or off.", examples: pt ? "ligar luz verde · apagar verde · ativar verde" : "turn on green light · switch green off · enable green" },
                 { icon: "\u25CF", color: root.errorColor, title: pt ? "Luz vermelha" : "Red light", code: "RED_ON / RED_OFF", input: pt ? "ligar luz vermelha" : "turn on red light", description: pt ? "Liga ou desliga a luz vermelha." : "Turns the red light on or off.", examples: pt ? "ligar luz vermelha · apagar vermelha · desativar vermelho" : "turn on red light · switch red off · disable red" }
             ]},
             { title: pt ? "Rob\u00f4" : "Robot", commands: [
-                { icon: blanky.appearanceMode === "monochrome" ? "▣" : "\uD83E\uDD16", color: root.successColor, title: pt ? "Enviar rob\u00f4" : "Move robot", code: "ROBOT_TO_METAL / ROBOT_TO_NONMETAL", input: pt ? "rob\u00f4 vai metal" : "send robot to metal", description: pt ? "Envia o rob\u00f4 para metal ou n\u00e3o metal." : "Sends the robot to metal or non-metal.", examples: pt ? "rob\u00f4 para metal · mandar rob\u00f4 para n\u00e3o metal · rob\u00f4 vai para metal" : "robot to metal · send robot to non-metal · move robot to metal" }
+                { icon: blanky.appearanceMode === "monochrome" ? "▣" : "\uD83E\uDD16", color: root.successColor, title: pt ? "Robô / recolha" : "Robot / pickup", code: "ROBOT_TO_METAL / ROBOT_TO_NONMETAL", input: pt ? "pede recolha no Tapete 2" : "request pickup on Conveyor 2", description: pt ? "Pede recolha manual no Tapete 2 ou 3; não há robô físico." : "Requests manual pickup on Conveyor 2 or 3; no physical robot operates.", examples: pt ? "recolha no Tapete 3 · envia o robô para metal" : "pickup on Conveyor 3 · send the robot to metal" }
             ]}
         ]
     }
@@ -401,9 +396,18 @@ ApplicationWindow {
             + "_" + ("0" + now.getHours()).slice(-2)
             + ("0" + now.getMinutes()).slice(-2)
             + ("0" + now.getSeconds()).slice(-2)
-        var prefix = kind === "audio" ? "blanky_diagnostico_audio_" : "blanky_eventos_"
+        var prefix = kind === "events" ? "blanky_eventos_" : "blanky_comunicacoes_" + kind + "_"
         exportFileDialog.currentFile = blanky.defaultExportFolder.toString() + "/" + prefix + stamp + "." + format
         exportFileDialog.open()
+    }
+
+    function openCommunicationLogs(channel) {
+        communicationLogsPanel.openChannel(channel)
+    }
+
+    function cycleEventView() {
+        var next = (eventViewModes.indexOf(eventViewMode) + 1) % eventViewModes.length
+        blanky.setEventViewMode(eventViewModes[next])
     }
 
     function parseStateCompact(raw) {
@@ -436,8 +440,20 @@ ApplicationWindow {
         return I18n.voiceDescription(blanky.language, voice)
     }
 
-    function scrollEventsToBottom() {
-        eventsScroll.contentItem.contentY = Math.max(0, eventsContent.height - eventsScroll.availableHeight)
+    function restoreEventsScroll() {
+        if (!eventsScroll.visible || eventsScroll.height <= 0 || eventsScroll.width <= 0)
+            return
+        const bottom = Math.max(0, eventsScroll.contentHeight - eventsScroll.height)
+        eventsScroll.contentY = eventsScroll.followTail ? bottom : Math.max(0, Math.min(eventsScroll.contentY, bottom))
+        eventsScroll.contentX = Math.max(0, Math.min(eventsScroll.contentX, eventsScroll.contentWidth - eventsScroll.width))
+    }
+
+    onEventViewModeChanged: {
+        if (!eventsScroll)
+            return
+        eventsScroll.followTail = true
+        eventsScroll.contentX = 0
+        eventsAutoscrollTimer.restart()
     }
 
     Connections {
@@ -463,7 +479,7 @@ ApplicationWindow {
         id: eventsAutoscrollTimer
         interval: 1
         repeat: false
-        onTriggered: root.scrollEventsToBottom()
+        onTriggered: root.restoreEventsScroll()
     }
 
     Timer {
@@ -614,19 +630,27 @@ ApplicationWindow {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.verticalCenter: parent.verticalCenter
                 width: 230
-                height: 42
+                height: 52
                 color: root.panelColor
-                border.color: root.borderColor
+                border.color: blanky.controlMode === "test" ? root.warningColor : root.borderColor
                 border.width: 1
                 radius: 10
 
-                Label {
+                Column {
                     anchors.centerIn: parent
-                    text: blanky.dateTimeText
-                    color: root.textColor
-                    font.pixelSize: 14
-                    font.bold: true
+                    spacing: 1
+                    Label { text: blanky.dateTimeText; color: root.textColor; font.pixelSize: 13; font.bold: true; anchors.horizontalCenter: parent.horizontalCenter }
+                    Label {
+                        text: blanky.controlMode === "test"
+                            ? (blanky.language === "pt" ? "TESTE LOCAL · SEM CONFIRMAÇÃO" : "LOCAL TEST · UNCONFIRMED")
+                            : (blanky.language === "pt" ? "SINCRONIZADO COM PLC" : "SYNCHRONIZED WITH PLC")
+                        color: blanky.controlMode === "test" ? root.warningColor : root.mutedText
+                        font.pixelSize: 10
+                        font.bold: true
+                        anchors.horizontalCenter: parent.horizontalCenter
+                    }
                 }
+                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: communicationsSettingsPanel.open() }
             }
 
             Row {
@@ -726,6 +750,7 @@ ApplicationWindow {
 
         Rectangle {
             id: statusPanel
+            objectName: "recognitionStatusPanel"
             Layout.fillWidth: true
             Layout.rightMargin: root.rightPanelWidth + 12
             // Text, phone and operation views reserve enough vertical space for Communications.
@@ -747,6 +772,9 @@ ApplicationWindow {
                     font.bold: true
                     horizontalAlignment: Text.AlignHCenter
                     Layout.fillWidth: true
+                    Layout.leftMargin: recognitionAudioLogs.visible ? 44 : 0
+                    Layout.rightMargin: Layout.leftMargin
+                    elide: Text.ElideRight
                 }
 
                 Label {
@@ -776,6 +804,31 @@ ApplicationWindow {
                         font.bold: true
                     }
                 }
+            }
+
+            MenuActionButton {
+                id: recognitionAudioLogs
+                objectName: "recognitionAudioLogs"
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 12
+                width: 40
+                height: 40
+                visible: root.activeView === "general" || root.activeView === "voice"
+                iconText: "\u2261"
+                textPixelSize: 19
+                accentColor: activeFocus ? root.accentColor : root.borderColor
+                textColor: root.mutedText
+                panelColor: root.panelAltColor
+                toolTip: t("audioLogs")
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: toolTip
+                Accessible.onPressAction: clicked()
+                Keys.onSpacePressed: clicked()
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
+                onClicked: root.openCommunicationLogs("microphone")
             }
         }
 
@@ -942,6 +995,27 @@ ApplicationWindow {
                                     font.bold: true
                                 }
                                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.borderColor }
+                                MenuActionButton {
+                                    objectName: "cycleEventView"
+                                    iconKind: "history-cycle"
+                                    iconOnly: true
+                                    textPixelSize: 15
+                                    Layout.preferredWidth: Math.round(30 * root.controlScale)
+                                    Layout.preferredHeight: Math.round(24 * root.controlScale)
+                                    accentColor: activeFocus ? root.accentColor : root.borderColor
+                                    textColor: root.textColor
+                                    mutedText: root.mutedText
+                                    borderColor: root.borderColor
+                                    panelColor: root.panelAltColor
+                                    toolTip: t("eventView") + ": " + root.eventViewNames[root.eventViewModes.indexOf(root.eventViewMode)]
+                                    activeFocusOnTab: true
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: t("cycleEventView") + ". " + toolTip
+                                    Accessible.onPressAction: root.cycleEventView()
+                                    Keys.onReturnPressed: root.cycleEventView()
+                                    Keys.onSpacePressed: root.cycleEventView()
+                                    onClicked: root.cycleEventView()
+                                }
                             }
 
                             RowLayout {
@@ -949,23 +1023,28 @@ ApplicationWindow {
                                 spacing: 8
 
                                 Item {
+                                    objectName: "eventColumnHeader"
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
-                                    Layout.preferredHeight: Math.round(38 * root.controlScale)
+                                    Layout.preferredHeight: root.tabularEvents ? eventColumnTitles.implicitHeight : 0
                                     clip: true
 
                                     Text {
+                                        id: eventColumnTitles
+                                        visible: root.tabularEvents && !root.systemTransitionActive
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: root.eventsHeaderText() + "\n" + root.eventsHeaderDivider()
-                                        color: root.mutedText
-                                        font.family: "Consolas"
+                                        x: -eventsScroll.contentX
+                                        text: blanky.monitorEventsHeader
+                                        textFormat: Text.PlainText
+                                        font.family: "DejaVu Sans Mono"
                                         font.pixelSize: Math.round(12 * root.textScale)
                                         font.bold: true
-                                        textFormat: Text.PlainText
+                                        color: root.mutedText
                                     }
                                 }
 
                                 MenuActionButton {
+                                    objectName: "exportEventsCsv"
                                     text: t("exportData")
                                     toolTip: t("tooltipExportData")
                                     Layout.preferredWidth: 130
@@ -979,6 +1058,7 @@ ApplicationWindow {
                                 }
 
                                 MenuActionButton {
+                                    objectName: "exportEventsPdf"
                                     text: t("exportReport")
                                     toolTip: t("tooltipExportReport")
                                     Layout.preferredWidth: Math.round(160 * root.controlScale)
@@ -993,27 +1073,73 @@ ApplicationWindow {
                             }
                         }
 
-                        ScrollView {
+                        Flickable {
                             id: eventsScroll
+                            objectName: "eventsViewport"
+                            property bool followTail: true
                             visible: !root.systemTransitionActive
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
-                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                            ScrollBar.vertical.policy: ScrollBar.AlwaysOn
+                            contentWidth: Math.max(width, eventsHistoryLoader.width + 12)
+                            contentHeight: Math.max(height, eventsHistoryLoader.item ? eventsHistoryLoader.item.contentHeight + 8 : 0)
+                            flickableDirection: root.tabularEvents ? Flickable.AutoFlickIfNeeded : Flickable.VerticalFlick
+                            boundsBehavior: Flickable.StopAtBounds
+                            onVisibleChanged: if (visible) eventsAutoscrollTimer.restart()
+                            onHeightChanged: if (visible) eventsAutoscrollTimer.restart()
+                            onWidthChanged: if (visible) eventsAutoscrollTimer.restart()
+                            onContentHeightChanged: if (visible) eventsAutoscrollTimer.restart()
+                            onMovementEnded: updateFollowTail()
 
-                            TextEdit {
-                                id: eventsContent
-                                width: eventsScroll.availableWidth
-                                height: Math.max(eventsScroll.availableHeight, contentHeight + 6)
-                                text: blanky.monitorEventsRichText
-                                readOnly: true
-                                selectByMouse: true
-                                wrapMode: TextEdit.NoWrap
-                                color: root.textColor
-                                font.family: "Consolas"
-                                font.pixelSize: Math.round(12 * root.textScale)
-                                textFormat: TextEdit.RichText
+                            function updateFollowTail() {
+                                followTail = contentY >= Math.max(0, contentHeight - height) - 12
+                            }
+
+                            ScrollBar.horizontal: ScrollBar {
+                                policy: root.tabularEvents ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                            }
+                            ScrollBar.vertical: ScrollBar {
+                                policy: ScrollBar.AlwaysOn
+                                onPressedChanged: if (!pressed) eventsScroll.updateFollowTail()
+                            }
+
+                            Loader {
+                                id: eventsHistoryLoader
+                                sourceComponent: root.tabularEvents ? tabularEventHistory : simpleEventHistory
+                                onLoaded: eventsAutoscrollTimer.restart()
+                            }
+
+                            Component {
+                                id: simpleEventHistory
+                                TextEdit {
+                                    objectName: "eventsHistory"
+                                    width: Math.max(0, eventsScroll.width - 16)
+                                    height: Math.max(eventsScroll.height, contentHeight + 8)
+                                    text: blanky.monitorEventsSummary
+                                    readOnly: true
+                                    selectByMouse: true
+                                    wrapMode: TextEdit.Wrap
+                                    color: root.textColor
+                                    font.pixelSize: Math.round(16 * root.textScale)
+                                    textFormat: TextEdit.RichText
+                                }
+                            }
+
+                            Component {
+                                id: tabularEventHistory
+                                TextEdit {
+                                    objectName: "eventsHistory"
+                                    width: Math.max(eventsScroll.width - 12, contentWidth + 4)
+                                    height: Math.max(eventsScroll.height, contentHeight + 8)
+                                    text: root.eventViewMode === "technical" ? blanky.monitorEventsRichText : blanky.monitorEventsCompact
+                                    readOnly: true
+                                    selectByMouse: true
+                                    wrapMode: TextEdit.NoWrap
+                                    color: root.textColor
+                                    font.family: "DejaVu Sans Mono"
+                                    font.pixelSize: Math.round(12 * root.textScale)
+                                    textFormat: TextEdit.RichText
+                                }
                             }
                         }
 
@@ -1199,6 +1325,7 @@ ApplicationWindow {
         warningSurface: theme.warningSurface
         errorSurface: theme.errorSurface
         stateMap: root.commStateMap
+        onLogsRequested: function(channel) { root.openCommunicationLogs(channel) }
     }
 
     }
@@ -1287,6 +1414,14 @@ ApplicationWindow {
                             spacing: 2
                             Label { text: "Blanky"; color: root.accentColor; font.pixelSize: Math.round(48 * root.textScale); font.bold: true }
                             Label { text: blanky.language === "pt" ? "Escolhe a forma de interação" : "Choose how to interact"; color: root.mutedText; font.pixelSize: Math.round(17 * root.textScale) }
+                            Label {
+                                text: blanky.controlMode === "test"
+                                    ? (blanky.language === "pt" ? "TESTE LOCAL · ESTADOS NÃO CONFIRMADOS" : "LOCAL TEST · UNCONFIRMED STATES")
+                                    : (blanky.language === "pt" ? "SINCRONIZADO COM PLC" : "SYNCHRONIZED WITH PLC")
+                                color: blanky.controlMode === "test" ? root.warningColor : root.mutedText
+                                font.pixelSize: Math.round(12 * root.textScale)
+                                font.bold: true
+                            }
                         }
                     }
 
@@ -1756,6 +1891,16 @@ ApplicationWindow {
                     }
                 }
             }
+
+            Label {
+                objectName: "homeCreatorCredit"
+                Layout.fillWidth: true
+                text: t("creatorCredit", { name: "Jorge Freitas" })
+                color: root.mutedText
+                font.pixelSize: Math.round(14 * root.textScale)
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+            }
         }
     }
 
@@ -2106,6 +2251,7 @@ ApplicationWindow {
 
     FloatingPanel {
         id: commandsPanel
+        objectName: "commandsPanel"
         width: Math.min(980, Math.max(360, root.width - 24))
         height: Math.min(680, Math.max(360, root.height - 24))
         panelTitle: t("commandListTitle")
@@ -2137,7 +2283,7 @@ ApplicationWindow {
                         ? "Pode utilizar frases naturais para controlar o sistema. A IA interpreta o pedido e executa apenas comandos v\u00e1lidos e permitidos pelas regras de seguran\u00e7a."
                         : "You can use natural phrases to control the system. AI interprets the request and executes only valid commands allowed by safety rules."
                     color: root.textColor
-                    font.pixelSize: 13
+                    font.pixelSize: Math.round(15 * root.textScale)
                 }
             }
 
@@ -2152,7 +2298,7 @@ ApplicationWindow {
                 ScrollBar.vertical.policy: ScrollBar.AlwaysOn
 
                 Column {
-                    width: Math.max(commandHelpScroll.availableWidth - Math.round(12 * root.textScale), 720)
+                    width: Math.max(0, commandHelpScroll.availableWidth - 8)
                     spacing: 16
 
                     Repeater {
@@ -2169,15 +2315,16 @@ ApplicationWindow {
                                 Label {
                                     text: modelData.title
                                     color: root.accentColor
-                                    font.pixelSize: 15
+                                    font.pixelSize: Math.round(18 * root.textScale)
                                     font.bold: true
                                 }
                                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.borderColor }
                             }
 
                             GridLayout {
+                                id: commandHelpGrid
                                 width: parent.width
-                                columns: 2
+                                columns: modelData.commands.length === 1 || width < 650 * root.textScale ? 1 : 2
                                 columnSpacing: 10
                                 rowSpacing: 10
 
@@ -2190,44 +2337,61 @@ ApplicationWindow {
                                         readonly property bool strongHover: hovered && blanky.hoverAnimationsEnabled
                                         readonly property real commandLuminance: 0.2126 * commandColor.r + 0.7152 * commandColor.g + 0.0722 * commandColor.b
                                         readonly property color hoverTextColor: commandLuminance > 0.62 ? "#101010" : "#ffffff"
-                                        Layout.preferredWidth: (parent.width - parent.columnSpacing) / 2
-                                        Layout.preferredHeight: 122
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: (commandHelpGrid.width - (commandHelpGrid.columns - 1) * commandHelpGrid.columnSpacing) / commandHelpGrid.columns
+                                        implicitHeight: commandHelpCardContent.implicitHeight + 28
                                         radius: 11
                                         color: strongHover ? commandColor : (hovered ? Qt.lighter(root.panelAltColor, 1.16) : root.panelAltColor)
-                                        border.color: strongHover ? Qt.lighter(commandColor, 1.12) : root.borderColor
-                                        border.width: strongHover ? 2 : 1
+                                        border.color: activeFocus ? root.accentColor : strongHover ? Qt.lighter(commandColor, 1.12) : root.borderColor
+                                        border.width: activeFocus || strongHover ? 2 : 1
                                         scale: strongHover ? 1.012 : 1.0
                                         z: strongHover ? 1 : 0
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: modelData.title
+                                        Accessible.description: modelData.description + ". " + modelData.examples
+                                        Accessible.onPressAction: root.prepareTextBot(modelData.input)
+                                        Keys.onReturnPressed: root.prepareTextBot(modelData.input)
+                                        Keys.onSpacePressed: root.prepareTextBot(modelData.input)
 
                                         Behavior on color { ColorAnimation { duration: 140 } }
                                         Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
                                         ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: 11
-                                            spacing: 5
+                                            id: commandHelpCardContent
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            anchors.margins: 14
+                                            spacing: 7
 
                                             RowLayout {
                                                 Layout.fillWidth: true
                                                 spacing: 7
-                                                Label { text: modelData.icon; color: strongHover ? hoverTextColor : commandColor; font.pixelSize: 18; font.bold: true }
-                                                Label { text: modelData.title; color: strongHover ? hoverTextColor : root.textColor; font.pixelSize: 14; font.bold: true; Layout.fillWidth: true }
-                                                Label { text: modelData.code; color: strongHover ? hoverTextColor : root.mutedText; font.pixelSize: 9; font.bold: true; elide: Text.ElideLeft }
+                                                Label { text: modelData.icon; color: strongHover ? hoverTextColor : commandColor; font.pixelSize: Math.round(19 * root.textScale); font.bold: true }
+                                                Label { text: modelData.title; color: strongHover ? hoverTextColor : root.textColor; font.pixelSize: Math.round(17 * root.textScale); font.bold: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
                                             }
                                             Label {
                                                 Layout.fillWidth: true
                                                 text: modelData.description
                                                 color: strongHover ? hoverTextColor : root.textColor
-                                                font.pixelSize: 12
-                                                wrapMode: Text.WordWrap
+                                                font.pixelSize: Math.round(14 * root.textScale)
+                                                wrapMode: Text.Wrap
                                             }
                                             Label {
                                                 Layout.fillWidth: true
-                                                Layout.fillHeight: true
                                                 text: (blanky.language === "pt" ? "Exemplos: " : "Examples: ") + modelData.examples
+                                                color: strongHover ? hoverTextColor : root.textColor
+                                                font.bold: true
+                                                font.pixelSize: Math.round(14 * root.textScale)
+                                                wrapMode: Text.Wrap
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.code
                                                 color: strongHover ? hoverTextColor : root.mutedText
-                                                font.pixelSize: 11
-                                                wrapMode: Text.WordWrap
+                                                font.pixelSize: Math.round(11 * root.textScale)
+                                                wrapMode: Text.Wrap
                                             }
                                         }
 
@@ -2271,6 +2435,7 @@ ApplicationWindow {
 
     FloatingPanel {
         id: appearancePanel
+        objectName: "appearancePanel"
         readonly property bool compactLayout: root.height < Math.round(760 + (blanky.appearanceTextScale - 1.0) * 360)
         width: Math.min(compactLayout ? 860 : 775, Math.max(360, root.width - 16))
         height: Math.min(Math.max(360, root.height - 16), appearanceContent.implicitHeight + 104)
@@ -2284,14 +2449,18 @@ ApplicationWindow {
         onOpenedForBackdrop: modalBackdrop.scheduleSnapshot()
         onClosedForBackdrop: root.popupBackdropVisible = customAppearancePanel.visible || colorVisionProfilesPanel.visible
 
-        Item {
+        ScrollView {
+            id: appearanceScroll
             anchors.fill: parent
             clip: true
+            padding: 12
+            contentWidth: availableWidth
+            contentHeight: appearanceContent.implicitHeight
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
             ColumnLayout {
                 id: appearanceContent
-                anchors.fill: parent
-                anchors.margins: 12
+                width: appearanceScroll.availableWidth
                 spacing: Math.round((appearancePanel.compactLayout ? 8 : 12) * root.spacingScale)
 
                 Label {
@@ -2496,28 +2665,105 @@ ApplicationWindow {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.round((appearancePanel.compactLayout ? 42 : 60) * root.controlScale)
+                    implicitHeight: appearancePreferences.implicitHeight + 20
                     radius: 9
                     color: root.panelAltColor
                     border.color: root.borderColor
                     border.width: 1
 
-                    RowLayout {
+                    GridLayout {
+                        id: appearancePreferences
                         anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        spacing: 10
+                        anchors.margins: 10
+                        columns: 2
+                        columnSpacing: 12
+                        rowSpacing: 8
 
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 2
                             Label { text: t("hoverAnimations"); color: root.textColor; font.bold: true; font.pixelSize: Math.round(12 * root.textScale); Layout.fillWidth: true }
-                            Label { text: t("hoverAnimationsDescription"); color: root.mutedText; font.pixelSize: Math.round(10 * root.textScale); Layout.fillWidth: true; elide: Text.ElideRight }
+                            Label { objectName: "hoverAnimationsDescription"; text: t("hoverAnimationsDescription"); color: root.mutedText; font.pixelSize: Math.round(10 * root.textScale); Layout.fillWidth: true; wrapMode: Text.Wrap }
                         }
 
                         Switch {
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                             checked: blanky.hoverAnimationsEnabled
+                            Accessible.name: t("hoverAnimations")
                             onToggled: blanky.setHoverAnimationsEnabled(checked)
+                        }
+
+                        Rectangle { Layout.columnSpan: 2; Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.borderColor }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { text: t("eventView"); color: root.textColor; font.bold: true; font.pixelSize: Math.round(12 * root.textScale); Layout.fillWidth: true }
+                            Label { objectName: "eventViewDescription"; text: t("eventViewDescription"); color: root.mutedText; font.pixelSize: Math.round(10 * root.textScale); Layout.fillWidth: true; wrapMode: Text.Wrap }
+                        }
+
+                            Basic.ComboBox {
+                            id: eventViewPicker
+                            objectName: "eventViewPicker"
+                            model: root.eventViewNames
+                            currentIndex: Math.max(0, root.eventViewModes.indexOf(root.eventViewMode))
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            Layout.preferredWidth: Math.max(130, Math.round(126 * root.textScale))
+                            font.pixelSize: Math.round(12 * root.textScale)
+                            background: Rectangle {
+                                radius: 6
+                                color: root.panelColor
+                                border.color: eventViewPicker.activeFocus || eventViewPicker.popup.visible ? root.accentColor : root.borderColor
+                                border.width: eventViewPicker.activeFocus ? 2 : 1
+                            }
+                            contentItem: Label {
+                                leftPadding: 8
+                                rightPadding: 22
+                                text: eventViewPicker.displayText
+                                color: root.textColor
+                                font: eventViewPicker.font
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            indicator: Label {
+                                x: eventViewPicker.width - width - 8
+                                y: (eventViewPicker.height - height) / 2
+                                text: "\u25BE"
+                                color: root.textColor
+                            }
+                            delegate: Basic.ItemDelegate {
+                                id: eventViewOption
+                                required property int index
+                                required property string modelData
+                                width: eventViewPicker.width - 4
+                                text: modelData
+                                highlighted: eventViewPicker.highlightedIndex === index
+                                contentItem: Label {
+                                    text: eventViewOption.text
+                                    color: root.textColor
+                                    font.pixelSize: eventViewPicker.font.pixelSize
+                                    font.bold: eventViewPicker.currentIndex === index
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 4
+                                    color: highlighted || hovered ? root.panelColor : root.panelAltColor
+                                    border.color: highlighted || hovered ? root.accentColor : "transparent"
+                                }
+                            }
+                            popup: Popup {
+                                y: eventViewPicker.height + 2
+                                width: eventViewPicker.width
+                                padding: 2
+                                implicitHeight: contentItem.contentHeight + 4
+                                background: Rectangle { radius: 6; color: root.panelAltColor; border.color: root.borderColor }
+                                contentItem: ListView {
+                                    clip: true
+                                    model: eventViewPicker.popup.visible ? eventViewPicker.delegateModel : null
+                                    currentIndex: eventViewPicker.highlightedIndex
+                                }
+                            }
+                            Accessible.name: t("eventView")
+                            onActivated: blanky.setEventViewMode(root.eventViewModes[index])
                         }
                     }
                 }
@@ -3280,7 +3526,7 @@ ApplicationWindow {
                         Layout.preferredHeight: 36
                         accentColor: root.warningColor
                         textColor: root.textColor; mutedText: root.mutedText; borderColor: root.borderColor; panelColor: root.panelColor
-                        onClicked: audioLogsPanel.open()
+                        onClicked: root.openCommunicationLogs("microphone")
                     }
                 }
             }
@@ -3441,6 +3687,7 @@ ApplicationWindow {
             mqttPrefixField.text = blanky.mqttTopicPrefix
             opcuaUrlField.text = blanky.opcuaUrl
             openAiKeyField.text = ""
+            testModeSwitch.checked = blanky.controlMode === "test"
             root.popupBackdropVisible = true
             modalBackdrop.scheduleSnapshot()
         }
@@ -3474,6 +3721,84 @@ ApplicationWindow {
             Column {
                 width: Math.max(communicationsSettingsScroll.availableWidth - Math.round(22 * root.textScale), 650)
                 spacing: 12
+
+                Rectangle {
+                    width: parent.width
+                    implicitHeight: communicationsModeColumn.implicitHeight + 22
+                    radius: 12
+                    color: root.panelAltColor
+                    border.color: blanky.controlMode === "test" ? root.warningColor : root.borderColor
+                    border.width: 2
+                    ColumnLayout {
+                        id: communicationsModeColumn
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                        anchors.margins: 11
+                        spacing: 6
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: blanky.language === "pt" ? "Modo de controlo" : "Control mode"
+                                color: root.textColor; font.pixelSize: Math.round(17 * root.textScale); font.bold: true
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: blanky.controlMode === "test" ? (blanky.language === "pt" ? "TESTE LOCAL" : "LOCAL TEST") : (blanky.language === "pt" ? "PLC SINCRONIZADO" : "SYNCHRONIZED PLC")
+                                color: blanky.controlMode === "test" ? root.warningColor : root.successColor
+                                font.pixelSize: Math.round(13 * root.textScale); font.bold: true
+                            }
+                            Switch {
+                                id: testModeSwitch
+                                checked: false
+                                Accessible.name: blanky.language === "pt" ? "Ativar teste local sem confirmação do PLC" : "Enable local test without PLC confirmation"
+                                onClicked: {
+                                    if (!blanky.setTestMode(checked)) {
+                                        checked = blanky.controlMode === "test"
+                                        modeSwitchError.visible = true
+                                    } else {
+                                        modeSwitchError.visible = false
+                                    }
+                                }
+                                Connections {
+                                    target: blanky
+                                    function onControlModeChanged() { testModeSwitch.checked = blanky.controlMode === "test" }
+                                }
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: blanky.controlMode === "test"
+                                ? (blanky.language === "pt" ? "Teste: resposta imediata; estados locais sem confirmação." : "Test: immediate response; unconfirmed local states.")
+                                : (blanky.language === "pt" ? "PLC: os estados são atualizados pelo retorno da maquete." : "PLC: states are updated from machine feedback.")
+                            color: root.mutedText; wrapMode: Text.WordWrap
+                            font.pixelSize: Math.round(13 * root.textScale)
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 7
+                            Rectangle {
+                                Layout.preferredWidth: 20; Layout.preferredHeight: 20
+                                radius: 10; color: root.warningColor
+                                Label { anchors.centerIn: parent; text: "!"; color: root.panelColor; font.bold: true; font.pixelSize: 14 }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: blanky.language === "pt"
+                                    ? "Mesmo em teste, OPC UA e MQTT podem acionar a maquete."
+                                    : "Even in test mode, OPC UA and MQTT may actuate the machine."
+                                color: root.warningColor; wrapMode: Text.WordWrap
+                                font.pixelSize: Math.round(12 * root.textScale); font.bold: true
+                            }
+                        }
+                        Label {
+                            id: modeSwitchError
+                            visible: false
+                            Layout.fillWidth: true
+                            text: blanky.language === "pt" ? "Aguarda a conclusão do pedido pendente antes de mudar de modo." : "Wait for the pending request to finish before switching modes."
+                            color: root.warningColor; wrapMode: Text.WordWrap
+                            font.pixelSize: Math.round(13 * root.textScale)
+                        }
+                    }
+                }
 
                 Rectangle {
                     width: parent.width
@@ -3627,107 +3952,33 @@ ApplicationWindow {
         nameFilters: exportFormat === "pdf" ? ["PDF (*.pdf)"] : ["CSV (*.csv)"]
         onAccepted: {
             var file = selectedFile.toString()
-            if (exportKind === "audio")
-                blanky.exportAudioDiagnosticsTo(exportFormat, file)
-            else
+            if (exportKind === "events")
                 blanky.exportEventsTo(exportFormat, file)
+            else
+                communicationLogsPanel.showExportResult(blanky.exportCommunicationLogsTo(exportKind, exportFormat, file))
         }
     }
 
-    FloatingPanel {
-        id: audioLogsPanel
-        width: Math.min(760, Math.max(360, root.width - 24))
-        height: Math.min(520, Math.max(360, root.height - 24))
-        panelTitle: t("audioLogs")
+    CommunicationLogsPanel {
+        id: communicationLogsPanel
+        objectName: "communicationLogsPanel"
+        controller: blanky
+        width: Math.min(850, root.width - 24)
+        height: Math.min(595, root.height - 24)
         panelColor: root.panelColor
+        panelAltColor: root.panelAltColor
         borderColor: root.borderColor
         titleColor: root.textColor
+        textColor: root.textColor
+        mutedText: root.mutedText
+        accentColor: root.accentColor
+        successColor: root.successColor
+        errorColor: root.errorColor
+        textScale: root.textScale
         onOpening: { root.popupBackdropVisible = true; modalBackdrop.scheduleSnapshot() }
         onOpenedForBackdrop: modalBackdrop.scheduleSnapshot()
         onClosedForBackdrop: root.popupBackdropVisible = audioSettingsPanel.visible
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 8
-
-            Item {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 38
-                clip: true
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: blanky.audioDiagnosticHeaderText + "\n" + blanky.audioDiagnosticDividerText
-                    color: root.mutedText
-                    font.family: "Noto Sans Mono"
-                    font.pixelSize: 11
-                    font.bold: true
-                    textFormat: Text.PlainText
-                }
-            }
-
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-
-                ScrollView {
-                    id: audioLogsScroll
-                    anchors.fill: parent
-                    clip: true
-                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                    ScrollBar.vertical.policy: ScrollBar.AlwaysOn
-
-                    TextEdit {
-                        width: audioLogsScroll.availableWidth
-                        height: Math.max(audioLogsScroll.availableHeight, contentHeight + 6)
-                        text: blanky.audioDiagnosticRichText
-                        readOnly: true
-                        selectByMouse: true
-                        wrapMode: TextEdit.NoWrap
-                        color: root.textColor
-                        font.family: "Noto Sans Mono"
-                        font.pixelSize: 11
-                        textFormat: TextEdit.RichText
-                    }
-                    background: Rectangle { color: root.panelAltColor; radius: 10; border.color: root.borderColor; border.width: 1 }
-                }
-
-                Label {
-                    anchors.centerIn: parent
-                    visible: blanky.audioDiagnosticLogText.length === 0
-                    text: blanky.language === "pt" ? "Ainda n\u00e3o existem registos de voz." : t("noAudioLogs")
-                    color: root.textColor
-                    font.pixelSize: 14
-                    font.bold: true
-                    horizontalAlignment: Text.AlignHCenter
-                    z: 1
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-                Item { Layout.fillWidth: true }
-                MenuActionButton {
-                    text: t("exportAudioData")
-                    toolTip: t("tooltipExportAudioData")
-                    Layout.preferredWidth: 145
-                    Layout.preferredHeight: 36
-                    accentColor: root.successColor
-                    textColor: root.textColor; mutedText: root.mutedText; borderColor: root.borderColor; panelColor: root.panelAltColor
-                    onClicked: root.chooseExportDestination("audio", "csv")
-                }
-                MenuActionButton {
-                    text: t("exportAudioReport")
-                    toolTip: t("tooltipExportAudioReport")
-                    Layout.preferredWidth: 160
-                    Layout.preferredHeight: 36
-                    accentColor: root.accentColor
-                    textColor: root.textColor; mutedText: root.mutedText; borderColor: root.borderColor; panelColor: root.panelAltColor
-                    onClicked: root.chooseExportDestination("audio", "pdf")
-                }
-            }
-        }
+        onExportRequested: function(channel, format) { root.chooseExportDestination(channel, format) }
     }
 
     Rectangle {

@@ -63,6 +63,60 @@ class QueryParserTests(unittest.TestCase):
         self.assertEqual(parse_offline_items("can you start the system?", "en")[0]["name"], "START")
         self.assertEqual(parse_offline_items("avança o cilindro A", "pt")[0]["name"], "CYL_A_EXTEND")
 
+    def test_operating_mode_is_distinct_from_speech_speed(self):
+        for lang, mode, speech in (
+            ("pt", "Ativa o modo rápido", "Fala mais rápido"),
+            ("pt", "Seleciona o modo rápido", "Fala mais depressa"),
+            ("en", "Activate fast mode", "Speak faster"),
+        ):
+            with self.subTest(lang=lang, mode=mode, speech=speech):
+                items = parse_offline_items(f"{mode}; {speech}", lang)
+                self.assertEqual([(i["type"], i["name"], i["target"], i["value"]) for i in items], [
+                    ("command", "MODE_FAST", "", ""),
+                    ("setting", "SET_SETTING", "speech_speed", "fast"),
+                ])
+        self.assertEqual(parse_offline_items("Estamos no modo rápido?", "pt")[0]["name"], "QUERY_MODE")
+        self.assertEqual(parse_offline_items("Não atives o modo rápido", "pt")[0]["name"], "UNKNOWN")
+
+    def test_pickup_accepts_robot_and_conveyor_aliases(self):
+        examples = (
+            ("pt", "Envia o robô para metal", "ROBOT_TO_METAL"),
+            ("pt", "Robô para não metal", "ROBOT_TO_NONMETAL"),
+            ("pt", "Pede recolha no Tapete 2", "ROBOT_TO_METAL"),
+            ("pt", "Recolha no tapete três", "ROBOT_TO_NONMETAL"),
+            ("pt", "Podes pedir a recolha no Tapete 3?", "ROBOT_TO_NONMETAL"),
+            ("pt", "Envia o robô para o tapete dois", "ROBOT_TO_METAL"),
+            ("en", "Send the robot to non-metal", "ROBOT_TO_NONMETAL"),
+            ("en", "Request pickup on Conveyor two", "ROBOT_TO_METAL"),
+        )
+        for lang, phrase, expected in examples:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_offline_items(phrase, lang)[0]["name"], expected)
+        mixed = parse_offline_items("Ativa o modo rápido e pede recolha no Tapete 2", "pt")
+        self.assertEqual([item["name"] for item in mixed], ["MODE_FAST", "ROBOT_TO_METAL"])
+        for phrase in ("Robô", "Pede recolha", "Pede recolha no Tapete 1", "Não envies o robô para metal",
+                       "Pede recolha no Tapete 2 ou 3"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_offline_items(phrase, "pt")[0]["name"], "UNKNOWN")
+        for phrase, expected in (("Há recolha no Tapete 2?", "QUERY_COMPONENT"),
+                                 ("O robô vai para metal?", "QUERY_COMPONENT_GROUP")):
+            with self.subTest(phrase=phrase):
+                item = parse_offline_items(phrase, "pt")[0]
+                self.assertEqual((item["type"], item["name"], item["target"]), ("query", expected, "robot"))
+
+    def test_online_preserves_explicit_operational_aliases(self):
+        fake_openai = types.SimpleNamespace(OpenAI=lambda: self.fail("Explicit alias should not call AI"))
+        with patch.dict(sys.modules, {"openai": fake_openai}):
+            for phrase, expected in (
+                ("Ativa o modo rápido", "MODE_FAST"),
+                ("Envia o robô para metal", "ROBOT_TO_METAL"),
+                ("Pede recolha no Tapete 3", "ROBOT_TO_NONMETAL"),
+            ):
+                with self.subTest(phrase=phrase):
+                    self.assertEqual(interpret_online_items(phrase, "pt")[0]["name"], expected)
+            items = interpret_online_items("Ativa o modo rápido e pede recolha no Tapete 3", "pt")
+            self.assertEqual([item["name"] for item in items], ["MODE_FAST", "ROBOT_TO_NONMETAL"])
+
     def test_model_output_must_use_known_intents_and_components(self):
         items = validate_items([
             {"type": "command", "name": "START"},
@@ -178,6 +232,9 @@ class QueryBridgeTests(unittest.TestCase):
         self.writes = []
         self.published = []
         self.bridge = object.__new__(MQTTBridge)
+        self.bridge._control_mode = "plc"
+        self.bridge._plc_received = {}
+        self.bridge._plc_error_latched = False
         self.bridge._lock = threading.Lock()
         self.bridge.state = dict.fromkeys((
             "start", "mode_fast", "mode_ideal", "mode_manual", "mode_change",
@@ -190,6 +247,10 @@ class QueryBridgeTests(unittest.TestCase):
         self.bridge._last_interaction_response = {"pt": "", "en": ""}
         self.bridge._publish = lambda topic, value, **kwargs: self.published.append((topic, value))
         self.bridge._emit_for_command = lambda command, emit_pulse=None: None
+        self.bridge._synchronize_plc = lambda: None
+        self.bridge._plc_available = True
+        self.bridge._pending_commands = {}
+        self.bridge._ui_lang = "pt"
         self.bridge.health = lambda: {
             "mqtt_base_connected": False, "opcua_connected": False,
             "opcua_feedback_active": False, "opcua_received": {},
@@ -214,30 +275,27 @@ class QueryBridgeTests(unittest.TestCase):
     def test_group_query_has_short_speech_and_detailed_provenance(self):
         self.bridge.state["motor_2"] = 1
         parts = self.bridge.answer_status_query_parts("QUERY_COMPONENT_GROUP", "motors", "pt", "voice", "on")
-        self.assertEqual(parts["speech"], "Só o motor 2 está ligado.")
-        self.assertIn("Estado interno", parts["detail"])
+        self.assertIn("motor 2: ligado", parts["speech"])
         self.assertLessEqual(len(parts["speech"].split()), 12)
         self.assertEqual(self.writes, [])
         self.assertEqual(self.bridge._events[-1]["kind"], "query")
         self.assertEqual(self.bridge._events[-1]["source"], "voice")
         unfiltered = self.bridge.answer_status_query_parts("QUERY_COMPONENT_GROUP", "motors", "pt", "text")
-        self.assertIn("motor 1 desligado", unfiltered["speech"].lower())
-        self.assertIn("motor 2 ligado", unfiltered["speech"].lower())
-        self.assertIn("motor 3 desligado", unfiltered["speech"].lower())
-        self.assertLessEqual(len(unfiltered["speech"].split()), 12)
+        self.assertIn("motor 1: desligado", unfiltered["speech"].lower())
+        self.assertIn("motor 2: ligado", unfiltered["speech"].lower())
+        self.assertIn("motor 3: desligado", unfiltered["speech"].lower())
         self.bridge.state["cyl_a"] = 1
         active = self.bridge.answer_status_query_parts("QUERY_ACTIVE", "", "pt", "text")
-        self.assertIn("cilindro A", active["speech"])
-        self.assertLessEqual(len(active["speech"].split()), 12)
+        self.assertIn("cilindro A", active["detail"])
 
     def test_component_answer_does_not_claim_physical_position(self):
         self.bridge.state["cyl_c"] = 1
         answer = self.bridge.answer_status_query("QUERY_COMPONENT", "cyl_c", "pt", "voice")
-        self.assertIn("avanço solicitado", answer)
-        self.assertIn("não uma posição física confirmada", answer)
+        self.assertIn("segundo o sensor", answer)
         self.assertEqual(self.writes, [])
 
     def test_options_follow_existing_workflow(self):
+        self.bridge.health = lambda: {"opcua_connected": True}
         self.assertIn("iniciar", self.bridge.answer_status_query("QUERY_OPTIONS", "", "pt", "text"))
         self.bridge.state["start"] = 1
         self.assertIn("modo rápido", self.bridge.answer_status_query("QUERY_OPTIONS", "", "pt", "text"))
@@ -257,7 +315,7 @@ class QueryBridgeTests(unittest.TestCase):
         accepted, message = self.bridge.process_command("START", "pt", source="text")
         self.assertTrue(accepted)
         self.assertIsNone(message)
-        self.assertEqual(self.bridge.last_event_message("pt"), "Iniciado.")
+        self.assertIn("colocado na fila", self.bridge.last_event_message("pt"))
         answer = self.bridge.answer_status_query("QUERY_MQTT", "", "pt", "text")
         self.assertIn("MQTT está desligado", answer)
         self.assertEqual(len(self.writes), 1)
