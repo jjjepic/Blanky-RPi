@@ -52,7 +52,7 @@ from blanky.color_vision_profiles import get_profile_tokens
 from blanky.command_messages import plc_observation_message, rejection_for_event, rejection_message
 from blanky.audio_coordinator import AudioCoordinator
 from blanky.audio_messages import command_group_key, operational_speech
-from blanky.operator_events import compact_events, operator_message, pending_message, summarize_events
+from blanky.operator_events import compact_events, event_color_command, operator_message, pending_message, summarize_events
 from blanky.preference_intents import handle_preference
 from blanky.event_columns import DESCRIPTION_WIDTH, event_divider, event_header, event_prefix
 
@@ -1752,7 +1752,7 @@ class BlankyController(QObject):
                        else ("RETORNO PLC" if self._language == "pt" else "PLC RETURN") if ev.get("command") == "PLC_STATE"
                        else str(ev.get("command") or ""))
             is_previous_session = int(ev.get("generation", 0) or 0) < current_generation
-            color = "#6d8290" if is_previous_session else self._event_visual_color(command, bool(ev.get("accepted")))
+            color = "#6d8290" if is_previous_session else self._event_visual_color(event_color_command(ev), bool(ev.get("accepted")))
             detail = self._localized_event_detail(ev)
             if compact:
                 detail_lines = [" ".join((operator_message(ev, self._language) or detail).split())]
@@ -1778,7 +1778,7 @@ class BlankyController(QObject):
             detail = operator_message(event, self._language) or self._localized_event_detail(event)
             if not detail:
                 continue
-            color = self._event_visual_color(str(event.get("command") or ""), bool(event.get("accepted")))
+            color = self._event_visual_color(event_color_command(event), bool(event.get("accepted")))
             time = html.escape(str(event.get("time") or ""))
             origin = "PLC · " if event.get("source") == "plc" and event.get("command") == "PLC_STATE" else ""
             rows.append(f"<p style='margin:0 0 6px 0;color:{color};'>{time} &nbsp; {origin}{html.escape(detail)}</p>")

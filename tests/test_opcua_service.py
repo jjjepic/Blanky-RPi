@@ -38,6 +38,19 @@ def _data_value(value, status="Good"):
 
 
 class OPCUAOfflineTests(unittest.TestCase):
+    def test_short_cylinder_transition_is_preserved_in_feedback_snapshot(self):
+        with patch.object(opcua_service, "OPCUA_ENABLED", False):
+            bridge = opcua_service.OPCUABridge()
+        bridge._feedback_active = bridge._connected = True
+        bridge._received["cyl_c_advance_signal"] = False
+        bridge._record_feedback("cyl_c_advance_signal", True)
+        bridge._record_feedback("cyl_c_advance_signal", False)
+        snapshot = bridge.take_feedback_snapshot()
+        self.assertFalse(snapshot["received"]["cyl_c_advance_signal"])
+        self.assertEqual([(edge.key, edge.observation) for edge in snapshot["cylinder_changes"]],
+                         [("cyl_c", (1, "confirmed")), ("cyl_c", (0, "position_unknown"))])
+        self.assertEqual(bridge.take_feedback_snapshot()["cylinder_changes"], [])
+
     def test_only_c_and_d_have_a_longer_confirmation_window(self):
         with patch.object(opcua_service, "OPCUA_ENABLED", False):
             bridge = opcua_service.OPCUABridge()
@@ -211,9 +224,11 @@ class OPCUAOfflineTests(unittest.TestCase):
         with patch.object(opcua_service, "OPCUA_ENABLED", False):
             bridge = opcua_service.OPCUABridge()
         deleted = []
+        queue_sizes = []
 
         class FakeSubscription:
-            async def subscribe_data_change(self, nodes):
+            async def subscribe_data_change(self, nodes, *, queuesize):
+                queue_sizes.append(queuesize)
                 return ["BadTooManyMonitoredItems"] + list(range(1, len(nodes)))
 
             async def delete(self):
@@ -236,6 +251,7 @@ class OPCUAOfflineTests(unittest.TestCase):
             subscription, nodes = _run_without_io(bridge._start_feedback(FakeClient()))
         self.assertIsNone(subscription)
         self.assertEqual(deleted, [True])
+        self.assertEqual(queue_sizes, [8])
         self.assertEqual(bridge.health()["feedback_mode"], "polling")
         self.assertEqual(bridge.health()["feedback_count"], len(nodes))
 

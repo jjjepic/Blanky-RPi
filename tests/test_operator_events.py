@@ -1,6 +1,6 @@
 import unittest
 
-from blanky.operator_events import compact_events, operator_message, pending_message, summarize_events
+from blanky.operator_events import compact_events, event_color_command, operator_message, pending_message, summarize_events
 
 
 def event(number, reason, *, request_id=None, command="MOTOR_1_OFF", source="opcua", **fields):
@@ -9,6 +9,17 @@ def event(number, reason, *, request_id=None, command="MOTOR_1_OFF", source="opc
 
 
 class OperatorEventTests(unittest.TestCase):
+    def test_external_plc_event_uses_the_equivalent_command_color(self):
+        checks = [("start", 0, "STOP"), ("mode_fast", 1, "MODE_FAST"),
+                  ("motor_1", 1, "MOTOR_1_ON"), ("motor_2", 0, "MOTOR_2_OFF"),
+                  ("light_green", 1, "GREEN_ON"), ("light_red", 0, "RED_OFF"),
+                  ("cyl_c", 1, "CYL_C_EXTEND"), ("cyl_d", 0, "CYL_D_RETRACT"),
+                  ("robot_nonmetal", 1, "ROBOT_TO_NONMETAL")]
+        for key, value, command in checks:
+            row = event(1, "state_change", command="PLC_STATE", plc_key=key, plc_value=value, source="plc")
+            self.assertEqual(event_color_command(row), command)
+            self.assertEqual(row["source"], "plc")
+
     def test_auto_return_cylinders_do_not_claim_retraction_confirmation(self):
         for letter in ("C", "D"):
             confirmed = event(2, "state_observed", command=f"CYL_{letter}_EXTEND")

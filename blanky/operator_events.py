@@ -1,7 +1,20 @@
 """Operator-facing summaries without changing the technical event history."""
 
 from blanky.command_messages import command_label, component_signal_message, plc_change_message, plc_observation_message
+from blanky.opcua_nodes import COMMAND_TO_NODE
 from blanky.plc_state import SINGLE_ADVANCE_CYLINDERS, command_target
+
+
+_COMMAND_BY_STATE = {command_target(command): command for command in COMMAND_TO_NODE}
+for key in SINGLE_ADVANCE_CYLINDERS:
+    _COMMAND_BY_STATE[key, 0] = f"CYL_{key[-1].upper()}_RETRACT"
+
+
+def event_color_command(event: dict) -> str:
+    command = str(event.get("command") or "")
+    if command == "PLC_STATE":
+        return _COMMAND_BY_STATE.get((event.get("plc_key"), event.get("plc_value")), command)
+    return command
 
 
 def pending_message(command: str, lang: str) -> str:

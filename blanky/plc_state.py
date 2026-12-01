@@ -48,6 +48,14 @@ def _pair(values: dict[str, bool], positive: str, negative: str) -> int | None:
     return None
 
 
+def cylinder_observation(received: dict[str, bool], key: str) -> tuple[int, str] | None:
+    advance = received.get(f"{key}_advance_signal")
+    retracted = received.get(f"{key}_retracted") is True
+    if advance is None or (advance and retracted):
+        return None
+    return (int(advance), "confirmed" if advance or retracted else "position_unknown")
+
+
 def project_plc_state(received: dict[str, bool], available: bool) -> tuple[dict[str, int | None], dict[str, str]]:
     """Return confirmed values and quality; None never means a confirmed OFF."""
     state = {key: None for key in STATE_KEYS}
@@ -82,19 +90,13 @@ def project_plc_state(received: dict[str, bool], available: bool) -> tuple[dict[
                 quality[key] = "inconsistent"
 
     for key in SINGLE_ADVANCE_CYLINDERS:
-        signal = f"{key}_advance_signal"
-        if signal not in received:
-            continue
-        retracted = received.get(f"{key}_retracted") is True
-        if received[signal]:
-            if retracted:
-                quality[key] = "inconsistent"
-            else:
-                state[key], quality[key] = 1, "confirmed"
-        elif retracted:
-            state[key], quality[key] = 0, "confirmed"
-        else:
-            quality[key] = "position_unknown"
+        observation = cylinder_observation(received, key)
+        if observation is not None:
+            value, quality[key] = observation
+            if quality[key] == "confirmed":
+                state[key] = value
+        elif f"{key}_advance_signal" in received:
+            quality[key] = "inconsistent"
 
     for key in ("robot_metal", "robot_nonmetal", "system_error"):
         if key in received:

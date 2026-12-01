@@ -3,10 +3,13 @@
 import threading
 import types
 import unittest
+from datetime import datetime
 from unittest.mock import patch
 
 from blanky.mqtt_service import MQTTBridge
+from blanky import opcua_service
 from blanky.opcua_nodes import RECEIVE_NODE_IDENTIFIERS
+from blanky.operator_events import compact_events
 from blanky.plc_state import STATE_KEYS, project_plc_state
 
 
@@ -328,6 +331,41 @@ class PLCBridgeTests(unittest.TestCase):
         self.assertNotIn("cyl_c", snapshot["pending"])
         self.assertIsNone(snapshot["state"]["cyl_c"])
         self.assertEqual(snapshot["events"][-1]["reason"], "state_observed")
+
+    def test_short_external_pulses_reach_events_even_after_the_advance_signal_falls(self):
+        with patch.object(opcua_service, "OPCUA_ENABLED", False):
+            service = opcua_service.OPCUABridge()
+        service._connected = service._feedback_active = True
+        service._feedback_mode = "subscription"
+        service._received.update(plc_values())
+        bridge = make_bridge(service)
+        self.assertEqual(bridge.get_snapshot()["events"], [])
+        for key in ("cyl_c", "cyl_d"):
+            service._record_feedback(f"{key}_advance_signal", True)
+            service._record_feedback(f"{key}_advance_signal", False)
+        snapshot = bridge.get_snapshot()
+        self.assertIsNone(snapshot["state"]["cyl_c"])
+        self.assertIsNone(snapshot["state"]["cyl_d"])
+        self.assertEqual([(event["plc_key"], event["plc_value"], event["source"])
+                          for event in compact_events(snapshot["events"])],
+                         [("cyl_c", 1, "plc"), ("cyl_c", 0, "plc"), ("cyl_d", 1, "plc"), ("cyl_d", 0, "plc")])
+        self.assertEqual(len(bridge.get_snapshot()["events"]), 4)
+
+    def test_buffered_advance_does_not_duplicate_a_matching_blanky_request(self):
+        self.start_manual()
+        self.assertTrue(self.bridge.process_command("CYL_C_EXTEND", "pt", source="button")[0])
+        self.opc.write()
+        self.opc.observe("cyl_c_advance_signal")
+        self.opc.received["cyl_c_advance_signal"] = False
+        now = datetime.now()
+        self.opc.take_feedback_snapshot = lambda: {
+            **self.opc.health(), "command_timings": self.opc.timing_records(),
+            "cylinder_changes": [("cyl_c", (1, "confirmed"), now, 1),
+                                 ("cyl_c", (0, "position_unknown"), now, None)],
+        }
+        snapshot = self.bridge.get_snapshot()
+        self.assertEqual([(event["source"], event["reason"]) for event in compact_events(snapshot["events"])[-2:]],
+                         [("button", "state_observed"), ("plc", "state_change")])
 
     def test_slow_cylinder_return_uses_the_time_since_sending(self):
         self.start_manual()

@@ -9,6 +9,7 @@ import threading
 import time
 from collections import deque
 from datetime import datetime
+from typing import NamedTuple
 
 from blanky.config import (
     OPCUA_ENABLED,
@@ -22,6 +23,7 @@ from blanky.opcua_nodes import (
     COMMAND_TO_RECEIVE_SIGNAL,
     RECEIVE_NODE_IDENTIFIERS,
 )
+from blanky.plc_state import SINGLE_ADVANCE_CYLINDERS, cylinder_observation
 
 try:
     from asyncua import Client, ua
@@ -30,6 +32,16 @@ except ImportError:  # Keep the UI usable when optional PLC packages are absent.
     ua = None
 
 _LOG = logging.getLogger(__name__)
+_CYLINDER_FEEDBACK_KEYS = {
+    f"{key}_{suffix}": key for key in SINGLE_ADVANCE_CYLINDERS for suffix in ("advance_signal", "retracted")
+}
+
+
+class CylinderTransition(NamedTuple):
+    key: str
+    observation: tuple[int, str]
+    observed_at: datetime
+    request_id: int | None
 
 
 def confirmation_timeout_seconds(command: str, *, queued_for: float = 0.0) -> float:
@@ -78,6 +90,7 @@ class OPCUABridge:
         self._feedback_mode = "unavailable"
         self._feedback_batch_size = 8
         self._received: dict[str, bool] = {}
+        self._cylinder_changes: deque[CylinderTransition] = deque(maxlen=256)
         self._feedback_epoch = 0
         self._connection_epoch = 0
         self._feedback_sequence = 0
@@ -129,6 +142,7 @@ class OPCUABridge:
             if url != self._url:
                 self._url = url
                 self._received.clear()
+                self._cylinder_changes.clear()
                 self._feedback_null_count = 0
                 self._feedback_active = False
                 self._initial_complete = False
@@ -220,6 +234,7 @@ class OPCUABridge:
                     self._feedback_active = False
                     self._feedback_mode = "unavailable"
                     self._received.clear()
+                    self._cylinder_changes.clear()
                     self._feedback_null_count = 0
                     self._initial_complete = False
                     self._feedback_epoch += 1
@@ -296,7 +311,8 @@ class OPCUABridge:
             subscription = await client.create_subscription(
                 200, _FeedbackHandler(self, {str(node.nodeid): name for name, node in nodes.items()})
             )
-            handles = await subscription.subscribe_data_change(list(nodes.values()))
+            # Keep short transitions that occur within a single publish interval.
+            handles = await subscription.subscribe_data_change(list(nodes.values()), queuesize=8)
             if len(handles) != len(nodes) or any(not isinstance(handle, int) for handle in handles):
                 rejected = [f"{name}: {handle}" for name, handle in zip(nodes, handles)
                             if not isinstance(handle, int)]
@@ -376,9 +392,13 @@ class OPCUABridge:
     def _record_feedback_locked(self, name: str, value: bool, now: float | None = None,
                                 sample_started: float | None = None):
         old_value = self._received.get(name)
+        key = _CYLINDER_FEEDBACK_KEYS.get(name)
+        previous = cylinder_observation(self._received, key) if key else None
         self._received[name] = value
-        self._last_valid_read = datetime.now().isoformat(timespec="seconds")
+        observed_at = datetime.now()
+        self._last_valid_read = observed_at.isoformat(timespec="seconds")
         pending = self._pending.get(name)
+        request_id = None
         # Only requests whose return was false or unknown are tracked here.
         if (value and pending is not None
                 and (sample_started is None or sample_started >= pending["started"])):
@@ -387,10 +407,15 @@ class OPCUABridge:
             pending["ack_ms"] = latency
             pending["ack_status"] = "state_observed"
             self._last_ack_ms = latency
+            request_id = pending.get("id")
         if old_value == value:
             return
+        if key and self._feedback_active:
+            observation = cylinder_observation(self._received, key)
+            if observation is not None and observation != previous and (previous is not None or observation[0] == 1):
+                self._cylinder_changes.append(CylinderTransition(key, observation, observed_at, request_id))
         self._feedback_sequence += 1
-        self._last_feedback = f"{datetime.now().strftime('%H:%M:%S')} {name}={int(value)}"
+        self._last_feedback = f"{observed_at:%H:%M:%S} {name}={int(value)}"
 
     def _set_feedback_detail_locked(self, message: str):
         if message and message != self._feedback_error:
@@ -405,6 +430,7 @@ class OPCUABridge:
             self._feedback_mode = "polling"
             self._initial_complete = False
             self._received.clear()
+            self._cylinder_changes.clear()
             self._feedback_null_count = 0
             if was_available:
                 self._feedback_epoch += 1
@@ -481,11 +507,18 @@ class OPCUABridge:
 
     def timing_records(self) -> list[dict]:
         with self._lock:
-            return [{key: value for key, value in item.items() if key not in {"started", "queued_at", "endpoint", "epoch"}} for item in self._timings]
+            return self._timing_records_locked()
 
-    def health(self) -> dict:
+    def _timing_records_locked(self) -> list[dict]:
+        return [{key: value for key, value in item.items() if key not in {"started", "queued_at", "endpoint", "epoch"}}
+                for item in self._timings]
+
+    def take_feedback_snapshot(self) -> dict:
+        return self.health(consume_cylinder_changes=True)
+
+    def health(self, *, consume_cylinder_changes: bool = False) -> dict:
         with self._lock:
-            return {
+            snapshot = {
                 "enabled": self.enabled,
                 "connected": self._connected,
                 "url": self._url,
@@ -508,6 +541,11 @@ class OPCUABridge:
                 "last_write_ms": self._last_write_ms,
                 "last_ack_ms": self._last_ack_ms,
             }
+            if consume_cylinder_changes:
+                snapshot["cylinder_changes"] = list(self._cylinder_changes)
+                snapshot["command_timings"] = self._timing_records_locked()
+                self._cylinder_changes.clear()
+            return snapshot
 
 
 _BRIDGE: OPCUABridge | None = None

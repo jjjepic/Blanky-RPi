@@ -392,15 +392,19 @@ class MQTTBridge:
                 self._publish(f"state_quality/{key}", self.state_quality[key], retain=True)
 
     def _synchronize_plc(self):
-        health = self._opcua.health() if hasattr(self._opcua, "health") else {}
-        records = self._opcua.timing_records() if hasattr(self._opcua, "timing_records") else []
-        available = bool(health.get("connected") and health.get("feedback_active"))
-        received = dict(health.get("received") or {})
-        state, quality = project_plc_state(received, available)
-        observations = observable_plc_states(state, quality)
-        alarm_known = state["system_error"] is not None
-        epoch = health.get("feedback_epoch")
         with self._lock:
+            if hasattr(self._opcua, "take_feedback_snapshot"):
+                health = self._opcua.take_feedback_snapshot()
+                records = health["command_timings"]
+            else:
+                health = self._opcua.health() if hasattr(self._opcua, "health") else {}
+                records = self._opcua.timing_records() if hasattr(self._opcua, "timing_records") else []
+            available = bool(health.get("connected") and health.get("feedback_active"))
+            received = dict(health.get("received") or {})
+            state, quality = project_plc_state(received, available)
+            observations = observable_plc_states(state, quality)
+            alarm_known = state["system_error"] is not None
+            epoch = health.get("feedback_epoch")
             if self._control_mode == "test":
                 self._plc_available = available
                 self._plc_received = received if available else {}
@@ -433,6 +437,12 @@ class MQTTBridge:
             if new_baseline or not available:
                 self._last_known = dict(observations)
             by_id = {record.get("id"): record for record in records}
+            if available:
+                for key, observation, observed_at, request_id in health.get("cylinder_changes", ()):
+                    if request_id != self._pending_commands.get(key, {}).get("record_id"):
+                        request_id = None
+                    self._add_plc_observation(key, observation, request_id, observed_at)
+                    self._last_known[key] = observation
             for key, value in state.items():
                 previous = self.state[key]
                 previous_quality = self.state_quality[key]
@@ -449,14 +459,7 @@ class MQTTBridge:
                         record_id = pending.get("record_id")
                         matching_return = (pending.get("target") == observed_value and observed_quality == "confirmed"
                                            and by_id.get(record_id, {}).get("ack_status") == "state_observed")
-                        pt = plc_change_message(key, observed_value, "pt", quality=observed_quality)
-                        en = plc_change_message(key, observed_value, "en", quality=observed_quality)
-                        self._add_event("PLC_STATE", "plc", True, pt if self._ui_lang == "pt" else en,
-                                        detail_pt=pt, detail_en=en,
-                                        plc_key=key, plc_value=observed_value, plc_quality=observed_quality,
-                                        request_pending=key in self._pending_commands,
-                                        request_id=record_id if matching_return else None,
-                                        reason="system_error" if key == "system_error" and observed_value else "state_change")
+                        self._add_plc_observation(key, observation, record_id if matching_return else None)
                     self._last_known[key] = observation
 
             for key, pending in list(self._pending_commands.items()):
@@ -492,6 +495,17 @@ class MQTTBridge:
                                     detail_en="The request could not be confirmed by the PLC state.", request_id=pending["record_id"])
                     del self._pending_commands[key]
                     self._publish_phone_control(key)
+
+    def _add_plc_observation(self, key: str, observation: tuple[int, str], request_id: int | None,
+                             observed_at: datetime | None = None):
+        value, quality = observation
+        pt = plc_change_message(key, value, "pt", quality=quality)
+        en = plc_change_message(key, value, "en", quality=quality)
+        self._add_event("PLC_STATE", "plc", True, pt if self._ui_lang == "pt" else en,
+                        detail_pt=pt, detail_en=en, plc_key=key, plc_value=value, plc_quality=quality,
+                        request_pending=key in self._pending_commands, request_id=request_id,
+                        reason="system_error" if key == "system_error" and value else "state_change",
+                        observed_at=observed_at)
 
     def pending_snapshot(self) -> dict[str, dict]:
         self._synchronize_plc()
@@ -798,8 +812,9 @@ class MQTTBridge:
 
     def _add_event(self, command: str, source: str, accepted: bool, detail: Optional[str], reason: str = "",
                    detail_pt: str = "", detail_en: str = "", plc_key: str = "", plc_value: int | None = None,
-                   request_pending: bool = False, request_id: int | None = None, plc_quality: str = "confirmed"):
-        now = datetime.now()
+                   request_pending: bool = False, request_id: int | None = None, plc_quality: str = "confirmed",
+                   observed_at: datetime | None = None):
+        now = observed_at or datetime.now()
         event = {
             "id": self._next_event_id,
             "time": now.strftime("%H:%M:%S"),
