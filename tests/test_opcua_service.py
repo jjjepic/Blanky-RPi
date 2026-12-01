@@ -38,6 +38,26 @@ def _data_value(value, status="Good"):
 
 
 class OPCUAOfflineTests(unittest.TestCase):
+    def test_only_c_and_d_have_a_longer_confirmation_window(self):
+        with patch.object(opcua_service, "OPCUA_ENABLED", False):
+            bridge = opcua_service.OPCUABridge()
+        bridge._pending = {
+            signal: {"command": command, "started": 100.0, "ack_status": "pending"}
+            for signal, command in (("cyl_a_advanced", "CYL_A_EXTEND"), ("cyl_c_advance_signal", "CYL_C_EXTEND"),
+                                    ("cyl_d_advance_signal", "CYL_D_EXTEND"))
+        }
+        a = bridge._pending["cyl_a_advanced"]
+        c = bridge._pending["cyl_c_advance_signal"]
+        d = bridge._pending["cyl_d_advance_signal"]
+        bridge._expire_pending(105.0)
+        self.assertEqual(a["ack_status"], "timeout")
+        self.assertEqual((c["ack_status"], d["ack_status"]), ("pending", "pending"))
+        bridge._record_feedback_locked("cyl_c_advance_signal", True, now=107.0)
+        bridge._expire_pending(108.0)
+        self.assertEqual(c["ack_status"], "state_observed")
+        self.assertEqual(c["ack_ms"], 7000.0)
+        self.assertEqual(d["ack_status"], "timeout")
+
     def test_stop_discards_commands_not_yet_written(self):
         with patch.object(opcua_service, "OPCUA_ENABLED", False):
             bridge = opcua_service.OPCUABridge()

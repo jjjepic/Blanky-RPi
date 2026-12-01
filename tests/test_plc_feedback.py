@@ -291,6 +291,25 @@ class PLCBridgeTests(unittest.TestCase):
         self.assertNotIn("motor_1", snapshot["pending"])
         self.assertEqual(snapshot["events"][-1]["reason"], "timeout")
 
+    def test_slow_cylinder_return_uses_the_time_since_sending(self):
+        self.start_manual()
+        self.assertTrue(self.bridge.process_command("CYL_C_EXTEND", "pt")[0])
+        self.assertTrue(self.bridge.process_command("CYL_D_EXTEND", "pt")[0])
+        self.assertTrue(self.bridge.process_command("MOTOR_1_ON", "pt")[0])
+        for rid, key in enumerate(("cyl_c", "cyl_d", "motor_1"), start=1):
+            self.opc.write(rid)
+            self.opc.records[rid - 1]["queue_ms"] = 2500.0
+            self.bridge._pending_commands[key]["created_at"] -= 9.5
+
+        snapshot = self.bridge.get_snapshot()
+        self.assertEqual(set(snapshot["pending"]), {"cyl_c", "cyl_d"})
+        self.opc.observe("cyl_c_advance_signal", record_id=1)
+        self.opc.observe("cyl_d_advance_signal", record_id=2)
+        snapshot = self.bridge.get_snapshot()
+        self.assertFalse(snapshot["pending"])
+        self.assertEqual([event["command"] for event in snapshot["events"] if event["reason"] == "state_observed"],
+                         ["CYL_C_EXTEND", "CYL_D_EXTEND"])
+
     def test_failed_write_and_already_matching_state(self):
         self.start_manual()
         self.assertFalse(self.bridge.process_command("MOTOR_1_OFF", "pt")[0])

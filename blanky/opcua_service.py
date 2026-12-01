@@ -32,6 +32,13 @@ except ImportError:  # Keep the UI usable when optional PLC packages are absent.
 _LOG = logging.getLogger(__name__)
 
 
+def confirmation_timeout_seconds(command: str, *, queued_for: float = 0.0) -> float:
+    """Keep the longer C/D advance window even when measured from queue entry."""
+    if command in {"CYL_C_EXTEND", "CYL_D_EXTEND"}:
+        return 8.0 + queued_for
+    return 5.0
+
+
 class _FeedbackHandler:
     def __init__(self, bridge: "OPCUABridge", names_by_node: dict[str, str]):
         self._bridge = bridge
@@ -468,7 +475,7 @@ class OPCUABridge:
     def _expire_pending(self, now: float):
         with self._lock:
             for name, record in list(self._pending.items()):
-                if now - record["started"] >= 5.0:
+                if now - record["started"] >= confirmation_timeout_seconds(record["command"]):
                     record["ack_status"] = "timeout"
                     del self._pending[name]
 

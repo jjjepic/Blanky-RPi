@@ -24,7 +24,7 @@ from blanky.mqtt_topics import (
     payload_to_bool,
     should_use_pulse,
 )
-from blanky.opcua_service import get_opcua_bridge
+from blanky.opcua_service import confirmation_timeout_seconds, get_opcua_bridge
 from blanky.opcua_nodes import COMMAND_TO_NODE
 from blanky.plc_state import STATE_KEYS, command_target, project_plc_state
 from blanky.command_messages import (command_label, no_change_message, plc_change_message,
@@ -459,7 +459,9 @@ class MQTTBridge:
             for key, pending in list(self._pending_commands.items()):
                 record = by_id.get(pending["record_id"])
                 status = record.get("ack_status") if record else "queued"
-                if time.monotonic() - pending["created_at"] >= 6.0 and status in {"queued", "pending", "state_observed"}:
+                queue_seconds = ((record or {}).get("queue_ms") or 0.0) / 1000
+                deadline = confirmation_timeout_seconds(pending["command"], queued_for=queue_seconds) + 1.0
+                if time.monotonic() - pending["created_at"] >= deadline and status in {"queued", "pending", "state_observed"}:
                     status = "timeout"
                 if record and record.get("write_ms") is not None and pending["stage"] == "queued":
                     pending["stage"] = "written"
