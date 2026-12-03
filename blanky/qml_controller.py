@@ -2219,7 +2219,7 @@ class BlankyController(QObject):
         snapshot = self._bridge.get_snapshot()
         self._update_plc_alarm_state(snapshot)
         health = self._bridge.health()
-        self._bridge.publish_monitor_health(health)
+        self._bridge.publish_monitor_health(health, force=self._bridge.refresh_phone_state())
         mic = audio_info()
         health["microphone_ready"] = bool(mic.get("ready"))
         health["openai_activity"] = activity_snapshot()

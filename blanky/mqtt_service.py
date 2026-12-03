@@ -60,6 +60,7 @@ class MQTTBridge:
     _MAX_PHONE_TEXT_LENGTH = 1000
     _MONITOR_SYNC_TOPIC = "monitor/sync"
     _MONITOR_SYNC_INTERVAL = 2.0
+    _PHONE_STATE_REFRESH_INTERVAL = 10.0
 
     def __init__(self):
         self.enabled = bool(MQTT_ENABLED)
@@ -83,6 +84,7 @@ class MQTTBridge:
         self._opcua = get_opcua_bridge()
         self._last_mqtt_panel_rx = 0.0
         self._last_monitor_sync = float("-inf")
+        self._last_phone_state_publish = float("-inf")
         self._monitor_health_cache: dict[str, str] = {}
         self._mobile_text_handler: Optional[Callable[[str, str], None]] = None
 
@@ -179,7 +181,6 @@ class MQTTBridge:
             self._last_monitor_sync = float("-inf")
             self._subscribe_command_topics()
             self.publish_all_state()
-            self._publish("monitor/availability", "online")
             if self._events:
                 self._publish_monitor_event(self._events[-1])
             else:
@@ -219,7 +220,6 @@ class MQTTBridge:
                     self._mqtt_activity.record("sync", "received", topic=topic)
                     self.publish_all_state()
                     self.publish_monitor_health(self.health(), force=True)
-                    self._publish("monitor/availability", "online")
             return
 
         mode = self._PHONE_TEXT_TOPICS.get(topic_suffix)
@@ -399,11 +399,26 @@ class MQTTBridge:
 
     def publish_all_state(self):
         self._synchronize_plc()
+        self._publish_phone_state(force=True)
+
+    def refresh_phone_state(self) -> bool:
+        """Repair a resumed dashboard that missed an update without resubscribing."""
+        return self._publish_phone_state(force=False)
+
+    def _publish_phone_state(self, *, force: bool) -> bool:
         with self._lock:
+            if not self.enabled or not self._connected:
+                return False
+            now = time.monotonic()
+            if not force and now - self._last_phone_state_publish < self._PHONE_STATE_REFRESH_INTERVAL:
+                return False
+            self._last_phone_state_publish = now
             self._publish_control_mode()
             for key, value in self.state.items():
                 self._publish(f"state/{key}", value if value is not None else "unknown", retain=True)
                 self._publish(f"state_quality/{key}", self.state_quality[key], retain=True)
+            self._publish("monitor/availability", "online")
+            return True
 
     def _synchronize_plc(self):
         with self._lock:

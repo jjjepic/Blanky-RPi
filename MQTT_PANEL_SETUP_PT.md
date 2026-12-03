@@ -122,7 +122,11 @@ Os equivalentes em inglês estão em `monitor/en/...`. Os tópicos de saída `mo
 
 ### Atualizar ao abrir o painel
 
-Para além dos valores retidos de `state/*` e `monitor/*`, podes configurar **um painel Node Status** para pedir os estados atuais ao abrir o dashboard. Com o prefixo `blanky` no dashboard, usa:
+Os tópicos de leitura são atualizados quando o estado muda. Enquanto estiver ligado ao broker, o Blanky também republica os estados, a qualidade do retorno e a posição dos interruptores a cada 10 segundos. Assim, um painel já ligado que tenha perdido uma atualização pode voltar a receber o valor atual sem enviar comandos nem precisar de um botão.
+
+Se quiseres pedir uma atualização imediata, podes criar um **Button** chamado **Atualizar estados**. Configura o tópico `monitor/sync` (ou `blanky/monitor/sync` sem prefixo no dashboard), payload `sync` e **Retain desativado**. É apenas um pedido de leitura; não aciona a maquete.
+
+Se a tua versão disponibilizar **Node Status**, podes usá-lo para pedir os estados atuais ao abrir o dashboard. Com o prefixo `blanky` no dashboard, usa:
 
 | Campo | Valor |
 | --- | --- |
