@@ -389,6 +389,7 @@ ApplicationWindow {
     function chooseExportDestination(kind, format) {
         exportFileDialog.exportKind = kind
         exportFileDialog.exportFormat = format
+        exportFileDialog.exportEventView = root.eventViewMode
         var now = new Date()
         var stamp = now.getFullYear().toString()
             + ("0" + (now.getMonth() + 1)).slice(-2)
@@ -3946,6 +3947,7 @@ ApplicationWindow {
         id: exportFileDialog
         property string exportKind: "events"
         property string exportFormat: "csv"
+        property string exportEventView: "technical"
         title: t("saveExportFile")
         fileMode: FileDialog.SaveFile
         currentFolder: blanky.defaultExportFolder
@@ -3953,7 +3955,7 @@ ApplicationWindow {
         onAccepted: {
             var file = selectedFile.toString()
             if (exportKind === "events")
-                blanky.exportEventsTo(exportFormat, file)
+                blanky.exportEventsTo(exportFormat, file, exportEventView)
             else
                 communicationLogsPanel.showExportResult(blanky.exportCommunicationLogsTo(exportKind, exportFormat, file))
         }
