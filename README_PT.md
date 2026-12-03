@@ -85,6 +85,8 @@ Nos cartões de Comunicações, `OpenAI` substitui apenas a apresentação de `M
 
 O atalho **⇄** em **Eventos** alterna entre **Simples**, **Compacta** e **Detalhada** sem limpar o histórico. Clicar num cartão de **Comunicações** abre os seus registos: captação e áudio no **Microfone**, pedidos e tempos no **OpenAI**, ligação e tempos de fila, escrita e retorno no **OPC UA**, ou ligação ao broker, sincronização e pedidos no **MQTT Telemóvel**. Cada janela apresenta até 500 registos da sessão e permite exportá-los em CSV ou PDF. Uma célula de tempo vazia indica que não houve medição, e não que o tempo foi zero.
 
+Nos registos de interpretação da **OpenAI**, o pedido recebido e a intenção identificada aparecem na mesma entrada e nas exportações. Os pedidos reconhecidos localmente, como "Vamos mudar de modo", não geram uma entrada de interpretação neste cartão.
+
 ## OPC UA: envio e receção
 
 O Blanky usa `asyncua` para enviar os comandos existentes do mapa `ns=4` e observar os 25 sinais de retorno do mapa `OPC UA Receber` (atualmente `ns=5`, identificadores `i=2` a `i=26`). O índice do espaço de nomes de receção é resolvido pelo URI `http://OPC UA Receber`; pode ser alterado com `BLANKY_OPCUA_RECEIVE_NAMESPACE_URI` se o PLC usar outro URI. A ligação é mantida mesmo sem comandos, com subscrição dos sinais e leitura periódica como alternativa quando a subscrição não está disponível.

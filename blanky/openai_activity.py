@@ -13,20 +13,20 @@ _history = SessionActivity()
 
 
 @contextmanager
-def measure_request(operation: str):
+def measure_request(operation: str, **details):
     global _active, _last_result
     started = time.perf_counter()
     with _lock:
         _active += 1
     ok = False
     try:
-        yield
+        yield details
         ok = True
     finally:
         elapsed = round((time.perf_counter() - started) * 1000)
         with _lock:
             _last_result = {"operation": operation, "ok": ok, "ms": elapsed}
-            _history.record(operation, "ok" if ok else "failed", duration_ms=elapsed)
+            _history.record(operation, "ok" if ok else "failed", duration_ms=elapsed, **details)
             _active -= 1
 
 

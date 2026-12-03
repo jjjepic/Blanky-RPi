@@ -7,6 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from blanky import openai_activity
+from blanky.command_parser import interpret_online_items
+from blanky.communication_logs import openai_rows
 
 
 class OpenAiActivityTests(unittest.TestCase):
@@ -31,6 +33,31 @@ class OpenAiActivityTests(unittest.TestCase):
         self.assertEqual([(row["operation"], row["status"]) for row in history], [("STT", "ok"), ("TTS", "failed")])
         self.assertTrue(all(row["duration_ms"] >= 0 for row in history))
         self.assertNotIn("private API detail", str(history))
+
+    def test_interpretation_pairs_request_and_validated_result_in_one_row(self):
+        content = '{"items": [{"type":"command","name":"MODE_FAST"}, {"type":"command","name":"INVENTED"}]}'
+        response = types.SimpleNamespace(choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=content))])
+        client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(
+            create=lambda **kwargs: response)))
+        with patch.dict(sys.modules, {"openai": types.SimpleNamespace(OpenAI=lambda: client)}):
+            self.assertEqual([item["name"] for item in interpret_online_items("Novo rápido", "pt")], ["MODE_FAST"])
+        row, = openai_rows(openai_activity.request_history(), "pt")
+        self.assertEqual(row["transcript"], "Novo rápido")
+        self.assertEqual(row["action"], "Interpretação: modo rápido")
+        self.assertEqual(row["detail"], "Pedido: Novo rápido · Interpretação: modo rápido")
+
+    def test_failed_interpretation_keeps_input_without_key_or_exception(self):
+        def fail(**kwargs):
+            raise RuntimeError("private API detail")
+
+        client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=fail)))
+        with patch.dict(sys.modules, {"openai": types.SimpleNamespace(OpenAI=lambda: client)}):
+            with self.assertRaises(RuntimeError):
+                interpret_online_items("Novo rápido sk-example-secret-token", "pt")
+        row, = openai_rows(openai_activity.request_history(), "pt")
+        self.assertEqual(row["status"], "Falhou")
+        self.assertEqual(row["transcript"], "Novo rápido [redacted]")
+        self.assertNotIn("private API detail", str(row))
 
     def test_tts_uses_selected_speed_and_natural_pt_instructions(self):
         fake_openai = types.ModuleType("openai")

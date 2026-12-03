@@ -86,18 +86,56 @@ def status_label(status, lang):
     return _label(lang, *labels.get(status, ("Estado não identificado", "Unknown status")))
 
 
+def _intent_summary(intents, lang):
+    queries = {
+        "QUERY_SYSTEM": ("consultar o estado do sistema", "check system status"),
+        "QUERY_MODE": ("consultar o modo ativo", "check the active mode"),
+        "QUERY_COMPONENT": ("consultar componente", "check component"),
+        "QUERY_COMPONENT_GROUP": ("consultar componentes", "check components"),
+        "QUERY_ACTIVE": ("consultar componentes ativos", "check active components"),
+        "QUERY_CONNECTIONS": ("consultar as ligações", "check connections"),
+        "QUERY_MQTT": ("consultar MQTT", "check MQTT"),
+        "QUERY_OPCUA": ("consultar OPC UA", "check OPC UA"),
+        "QUERY_OPENAI": ("consultar OpenAI", "check OpenAI"),
+        "QUERY_ERRORS": ("consultar erros", "check faults"),
+        "QUERY_LAST_EVENT": ("consultar o último evento", "check the last event"),
+        "QUERY_OPTIONS": ("consultar as opções disponíveis", "check available actions"),
+        "REPEAT": ("repetir a resposta", "repeat the reply"),
+    }
+    labels = []
+    for _, name, target, value in intents:
+        description = _label(lang, *queries[name]) if name in queries else command_label(name, lang)
+        if target:
+            parts = (target.replace("_", " "), value)
+            description += f" ({': '.join(part for part in parts if part)})"
+        labels.append(description)
+    return "; ".join(labels) or _label(lang, "Nenhuma intenção identificada.", "No intent identified.")
+
+
 def openai_rows(records, lang):
     names = {"STT": ("Transcrição", "Transcription"),
              "IA": ("Interpretação", "Interpretation"),
              "TTS": ("Síntese de voz", "Speech synthesis")}
-    return [
-        dict(time=row["time"], operation=_label(lang, *names.get(row["operation"], ("Pedido", "Request"))),
-             status=status_label(row["status"], lang), duration_ms=row["duration_ms"],
-             detail=_label(lang, "Resposta recebida do serviço.", "Response received from the service.")
-             if row["status"] == "ok" else
-             _label(lang, "O pedido não foi concluído.", "The request did not complete."))
-        for row in records
-    ]
+    rows = []
+    for row in records:
+        ok = row["status"] == "ok"
+        detail = (_label(lang, "Resposta recebida do serviço.", "Response received from the service.")
+                  if ok else _label(lang, "O pedido não foi concluído.", "The request did not complete."))
+        request = row.get("request_text", "")
+        result = ""
+        if request:
+            result = detail
+            if ok and "interpretation" in row:
+                result = (_label(lang, "Interpretação", "Interpretation") + ": "
+                          + _intent_summary(row["interpretation"], lang))
+                if "used_interpretation" in row:
+                    result += (" · " + _label(lang, "Usado pelo Blanky", "Used by Blanky") + ": "
+                               + _intent_summary(row["used_interpretation"], lang))
+            detail = f"{_label(lang, 'Pedido', 'Input')}: {request} · {result}"
+        rows.append(dict(time=row["time"], operation=_label(lang, *names.get(row["operation"], ("Pedido", "Request"))),
+                         status=status_label(row["status"], lang), duration_ms=row["duration_ms"],
+                         detail=detail, transcript=request, action=result))
+    return rows
 
 
 def opcua_rows(records, lang, source_label, describe_return):

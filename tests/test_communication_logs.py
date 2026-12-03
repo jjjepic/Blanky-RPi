@@ -3,6 +3,7 @@ import unittest
 from blanky.command_messages import plc_observation_message
 from blanky.communication_logs import (
     LOG_LIMIT, SessionActivity, csv_value, log_columns, microphone_rows, mqtt_rows, opcua_observation_rows, opcua_rows,
+    openai_rows,
 )
 
 
@@ -13,6 +14,18 @@ TIMING = {
 
 
 class CommunicationLogTests(unittest.TestCase):
+    def test_openai_distinguishes_empty_intents_and_locally_protected_queries(self):
+        record = {"time": "10:00:00", "operation": "IA", "status": "ok",
+                  "duration_ms": 150, "request_text": "Qual é o modo ativo?"}
+        empty, guarded = openai_rows([
+            dict(record, interpretation=()),
+            dict(record, interpretation=(("command", "MODE_FAST", "", ""),),
+                 used_interpretation=(("query", "QUERY_MODE", "", ""),)),
+        ], "pt")
+        self.assertIn("Nenhuma intenção identificada", empty["detail"])
+        self.assertIn("Interpretação: modo rápido", guarded["detail"])
+        self.assertIn("Usado pelo Blanky: consultar o modo ativo", guarded["detail"])
+
     def test_opcua_separates_write_from_observation(self):
         rows = opcua_rows([TIMING, {**TIMING, "ack_ms": 1900, "ack_status": "state_observed"}],
                           "pt", str.upper, plc_observation_message)

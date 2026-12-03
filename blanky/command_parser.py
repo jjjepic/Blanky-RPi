@@ -71,8 +71,9 @@ Comandos e intenções:
 - MODE_IDEAL: escolher o modo ideal, automático, normal ou otimizado.
 - MODE_MANUAL: escolher operação ou controlo manual.
 - MODE_UNSPEC: pedir para trocar, mudar, alterar, selecionar outro ou escolher o modo sem indicar
-  qual. Inclui "trocar modo", "mudar de modo", "alterar modo" e transcrições aproximadas como
+  qual. Inclui "trocar modo", "mudar de modo", "vamos mudar de modo" e transcrições aproximadas como
   "trocar molde" ou "mudar móvel" quando o contexto é a troca de modo.
+  Só usa QUERY_MODE para perguntas sobre o modo atual, como "Qual é o modo ativo?".
 - MOTOR_1_ON/OFF, MOTOR_2_ON/OFF, MOTOR_3_ON/OFF: ligar, ativar, parar ou desligar o motor
   indicado. O número do motor e a ação têm de estar claros.
 - CYL_A/B_EXTEND/RETRACT: avançar ou recuar A/B. CYL_C/D_EXTEND: pedir avanço de C/D.
@@ -107,7 +108,8 @@ Commands and intents:
 - MODE_IDEAL: select ideal, automatic, normal or optimized mode.
 - MODE_MANUAL: select manual operation or manual control.
 - MODE_UNSPEC: request to change, switch, alter, select another or choose a mode without stating
-  which one. This includes "change mode", "switch mode" and close transcription variants.
+  which one. This includes "change mode", "let's change mode", "switch mode" and close transcription variants.
+  Only use QUERY_MODE to ask about the current mode, such as "Which mode is active?".
 - MOTOR_1_ON/OFF, MOTOR_2_ON/OFF, MOTOR_3_ON/OFF: turn on, enable, stop or turn off the named
   motor. The motor number and action must be clear.
 - CYL_A/B_EXTEND/RETRACT: extend or retract A/B. CYL_C/D_EXTEND requests extension.
@@ -198,6 +200,7 @@ def interpret_online_items(raw_text: str, lang: str) -> list[dict[str, str]]:
         "Use empty strings for unused target/value. Confidence is a number from 0 to 1. "
         "Tolerate small spelling and transcription errors; choose the most likely meaning within this vocabulary. "
         "If uncertain, return no item rather than an unsafe command. Multiple questions produce multiple query items. "
+        "Do not treat negative instructions as requests to execute an action. "
         "Do not execute anything or invent names. "
         f"The user language is {language}. Commands: {allowed}. Queries: {queries}. "
         f"Components: {components}. Settings: {', '.join(sorted(VALID_SETTINGS))}. "
@@ -220,7 +223,10 @@ def interpret_online_items(raw_text: str, lang: str) -> list[dict[str, str]]:
         f"{guide}"
     )
     client = OpenAI()
-    with measure_request("IA"):
+    request_text = re.sub(r"\bsk-[a-zA-Z0-9_-]{12,}\b", "[redacted]", raw_text)
+    if key := os.getenv("OPENAI_API_KEY", "").strip():
+        request_text = request_text.replace(key, "[redacted]")
+    with measure_request("IA", request_text=request_text[:1000]) as log:
         response = client.chat.completions.create(
             model=os.getenv("BLANKY_TEXTBOT_MODEL", "gpt-4o-mini"),
             messages=[
@@ -242,14 +248,20 @@ def interpret_online_items(raw_text: str, lang: str) -> list[dict[str, str]]:
                                }}}}}}},
             temperature=0,
         )
-    content = response.choices[0].message.content or "{}"
-    payload = json.loads(content)
-    items = validate_items(payload.get("items"))
-    if local and all(item["type"] == "query" for item in local) and any(item["type"] == "command" for item in items):
-        record_interpretation(raw_text, local, "online-question-guard")
-        return local
-    record_interpretation(raw_text, items, "online")
+        content = response.choices[0].message.content or "{}"
+        payload = json.loads(content)
+        items = validate_items(payload.get("items"))
+        log["interpretation"] = _intent_log_items(items)
+        guarded = local and all(item["type"] == "query" for item in local) and any(item["type"] == "command" for item in items)
+        if guarded:
+            items = local
+            log["used_interpretation"] = _intent_log_items(items)
+    record_interpretation(raw_text, items, "online-question-guard" if guarded else "online")
     return items
+
+
+def _intent_log_items(items: list[dict]) -> tuple:
+    return tuple((item["type"], item["name"], item["target"], item["value"]) for item in items)
 
 
 def interpret_online_commands(raw_text: str, lang: str) -> list[str]:
@@ -379,7 +391,18 @@ def _pickup_command(text: str, lang: str) -> str:
     return ""
 
 
+def _explicit_mode_change(text: str, lang: str) -> bool:
+    if lang == "pt":
+        pattern = (r"(?:(?:vamos|quero|podes|pode) )?(?:mud(?:a|ar|e)|troc(?:a|ar|e)|alter(?:a|ar|e)) "
+                   r"(?:(?:de|o) )?modo")
+    else:
+        pattern = r"(?:(?:let s|can you|could you) )?(?:change|switch) (?:the )?mode"
+    return bool(re.fullmatch(rf"(?:por favor |please )?{pattern}(?: por favor| please)?", text))
+
+
 def _explicit_command(text: str, lang: str) -> str:
+    if _explicit_mode_change(text, lang):
+        return "MODE_UNSPEC"
     fast = (r"(?:(?:ativa|ativar|seleciona|selecionar|escolhe|escolher|liga|ligar|muda para|podes ativar) (?:o )?)?modo rapido"
             if lang == "pt" else r"(?:(?:activate|enable|select|choose|switch to|turn on|can you activate) (?:the )?)?fast mode")
     return "MODE_FAST" if re.fullmatch(fast, text) else _pickup_command(text, lang)
@@ -387,6 +410,8 @@ def _explicit_command(text: str, lang: str) -> str:
 
 def _offline_query_items(raw_text: str, lang: str) -> list[dict[str, str]]:
     text = normalize(re.sub(r"\b(?:b[eê]|bee)\b", "b", raw_text, flags=re.IGNORECASE))
+    if _explicit_mode_change(text, lang):
+        return []
     d = DATA.get(lang, DATA["pt"])
     q = d["queries"]
 
@@ -457,8 +482,8 @@ def _offline_query_items(raw_text: str, lang: str) -> list[dict[str, str]]:
 def _clauses(raw_text: str) -> list[str]:
     parts = re.split(
         r"[\n;]+|\s+(?:e\s+(?=(?:diz[ -]?me|liga|desliga|acende|apaga|avança|avanca|recua|inicia|para|como|qual|"
-        r"ativa|seleciona|fala|pede|solicita|recolha|envia|manda)\b)"
-        r"|and\s+(?=(?:tell\s+me|turn|switch|start|stop|how|what|which|activate|select|speak|request|send)\b))",
+        r"ativa|seleciona|fala|pede|solicita|recolha|envia|manda|(?:vamos )?mudar? (?:de |o )?modo)\b)"
+        r"|and\s+(?=(?:tell\s+me|turn|switch|start|stop|how|what|which|activate|select|speak|request|send|change mode)\b))",
         raw_text or "", flags=re.IGNORECASE,
     )
     return [part for part in parts if part.strip()]
@@ -499,9 +524,12 @@ def parse_command(raw_text: str, lang: str) -> Tuple[str, str]:
         return "UNKNOWN", rejection_message("unknown", lang)
 
     d = DATA.get(lang, DATA["pt"])
-    if (re.search(r"\b(?:modo rapido|fast mode)\b", text)
+    if (re.search(r"\b(?:modo|mode)\b", text)
             and re.match(r"^(?:nao|nunca|do not|don t|dont|never)\b", text)):
         return "UNKNOWN", rejection_message("unknown", lang)
+
+    if _explicit_mode_change(text, lang):
+        return "MODE_UNSPEC", "Qual modo? Rápido, ideal ou manual." if lang == "pt" else "Which mode? Fast, ideal or manual."
 
     # ============ START/STOP ============
     if contains_any_substring(text, d["start"]):

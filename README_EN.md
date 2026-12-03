@@ -74,6 +74,8 @@ Under **Appearance and accessibility**, choose the **Event view**: **Simple** fo
 
 A fault reported by the PLC opens an overlay notice and appears in bold in Events. **Acknowledge notice** only closes the notice; it does not clear the fault or send a command to the PLC. Losing the connection does not mean the fault has cleared.
 
+Each **OpenAI** interpretation entry includes the submitted text and the interpreted intent, both on screen and in exports. Locally recognized requests such as "Let's change mode" do not create an interpretation entry in this card.
+
 Connection fields start locked. Use the pencil icon to unlock them, then apply your changes. MQTT reconnects automatically; changing the OPC UA endpoint reconnects the persistent client to the new server.
 
 In the Communications cards, `OpenAI` replaces only the `MQTT Base` display; the MQTT service remains active. The OpenAI card makes no probe requests: it reports an unconfigured key, standby, a request in progress or the last request result. Its time is the duration of the last STT, AI interpretation or TTS generation/download request, not total speech time or a permanent connection latency. After a voice request, the Microphone card displays the last recording duration, using the same capture value as the audio logs. `Connected` retains its previous meaning of initialized audio; it does not confirm that an analog microphone plug is inserted.
