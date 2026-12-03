@@ -31,7 +31,7 @@ Popup {
     height: Math.min(parent.height - 2 * outerMargin,
                      messageBody.implicitHeight + acknowledgeButton.implicitHeight + sectionGap + 2 * padding)
     x: Math.round((parent.width - width) / 2)
-    y: Math.min(Math.max(outerMargin, Math.round(parent.height * 0.14)), parent.height - outerMargin - height)
+    y: Math.round((parent.height - height) / 2)
     padding: 18
     modal: false
     focus: true
@@ -142,7 +142,6 @@ Popup {
             leftPadding: 16
             rightPadding: 16
             implicitHeight: Math.max(44, implicitContentHeight + topPadding + bottomPadding)
-            Accessible.description: alert.t("plcAlarmAcknowledgementHint")
             onClicked: alert.acknowledged()
 
             contentItem: Label {
