@@ -403,36 +403,27 @@ class MQTTBridge:
             received = dict(health.get("received") or {})
             state, quality = project_plc_state(received, available)
             observations = observable_plc_states(state, quality)
-            alarm_known = state["system_error"] is not None
+            alarm_value = state["system_error"]
             epoch = health.get("feedback_epoch")
             if self._control_mode == "test":
                 self._plc_available = available
                 self._plc_received = received if available else {}
                 self._last_valid_read = str(health.get("last_valid_read") or "")
                 # A real PLC alarm must remain visible even while other states are local.
-                if alarm_known:
-                    self._plc_error_latched = bool(received.get("system_error"))
+                self._update_plc_alarm(alarm_value)
                 alarm = self._plc_error_latched
-                alarm_value = int(alarm)
-                alarm_quality = "confirmed" if alarm_known and alarm else "unavailable" if alarm else "local"
-                if self.state["system_error"] != alarm_value or self.state_quality["system_error"] != alarm_quality:
-                    self.state["system_error"] = alarm_value
+                alarm_quality = "confirmed" if alarm_value == 1 else "unavailable" if alarm else "local"
+                if self.state["system_error"] != int(alarm) or self.state_quality["system_error"] != alarm_quality:
+                    self.state["system_error"] = int(alarm)
                     self.state_quality["system_error"] = alarm_quality
-                    self._publish("state/system_error", alarm_value, retain=True)
+                    self._publish("state/system_error", int(alarm), retain=True)
                     self._publish("state_quality/system_error", alarm_quality, retain=True)
-                    if alarm:
-                        self._add_event("PLC_STATE", "plc", True,
-                                        plc_change_message("system_error", 1, self._ui_lang),
-                                        reason="system_error",
-                                        detail_pt=plc_change_message("system_error", 1, "pt"),
-                                        detail_en=plc_change_message("system_error", 1, "en"))
                 return
             new_baseline = epoch != self._plc_epoch or (available and not self._plc_available)
             self._plc_epoch = epoch
             self._plc_available = available
             self._plc_received = received if available else {}
-            if alarm_known:
-                self._plc_error_latched = bool(received.get("system_error"))
+            self._update_plc_alarm(alarm_value)
             self._last_valid_read = str(health.get("last_valid_read") or "")
             if new_baseline or not available:
                 self._last_known = dict(observations)
@@ -452,7 +443,7 @@ class MQTTBridge:
                     self._publish(f"state/{key}", value if value is not None else "unknown", retain=True)
                     self._publish(f"state_quality/{key}", quality[key], retain=True)
                 observation = observations.get(key)
-                if available and not new_baseline and observation is not None:
+                if key != "system_error" and available and not new_baseline and observation is not None:
                     observed_value, observed_quality = observation
                     if self._last_known.get(key) != observation:
                         pending = self._pending_commands.get(key, {})
@@ -495,6 +486,12 @@ class MQTTBridge:
                                     detail_en="The request could not be confirmed by the PLC state.", request_id=pending["record_id"])
                     del self._pending_commands[key]
                     self._publish_phone_control(key)
+
+    def _update_plc_alarm(self, value: int | None) -> None:
+        # A missing read must not clear an alarm or announce it again on reconnection.
+        if value is not None and bool(value) != self._plc_error_latched:
+            self._plc_error_latched = bool(value)
+            self._add_plc_observation("system_error", (value, "confirmed"), None)
 
     def _add_plc_observation(self, key: str, observation: tuple[int, str], request_id: int | None,
                              observed_at: datetime | None = None):
@@ -541,8 +538,7 @@ class MQTTBridge:
             self._plc_available = available
             self._plc_epoch = health.get("feedback_epoch")
             self._plc_received = dict(health.get("received") or {}) if available else {}
-            if projected["system_error"] is not None:
-                self._plc_error_latched = bool(self._plc_received.get("system_error"))
+            self._update_plc_alarm(projected["system_error"])
             self._last_known = observable_plc_states(projected, quality)
             new_state = {key: 0 for key in STATE_KEYS} if mode == "test" else projected
             new_quality = {key: "local" for key in STATE_KEYS} if mode == "test" else quality

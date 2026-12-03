@@ -220,6 +220,27 @@ class PLCBridgeTests(unittest.TestCase):
         self.assertFalse(self.bridge.process_command("START", "pt")[0])
         self.assertEqual(self.bridge.get_snapshot()["events"][-1]["reason"], "system_error")
 
+    def test_alarm_at_first_read_is_logged_once_until_confirmed_clear(self):
+        def alarm_events():
+            return [(event["reason"], event["plc_value"]) for event in self.bridge.get_snapshot()["events"]
+                    if event["plc_key"] == "system_error"]
+
+        self.opc.received["system_error"] = True
+        self.assertEqual(alarm_events(), [("system_error", 1)])
+        self.assertEqual(alarm_events(), [("system_error", 1)])
+        self.opc.feedback_active = False
+        self.assertEqual(alarm_events(), [("system_error", 1)])
+        self.opc.feedback_active = True
+        self.opc.epoch += 1
+        self.assertEqual(alarm_events(), [("system_error", 1)])
+        self.assertTrue(self.bridge.set_control_mode("test"))
+        self.assertTrue(self.bridge.set_control_mode("plc"))
+        self.assertEqual(alarm_events(), [("system_error", 1)])
+        self.opc.received["system_error"] = False
+        self.assertEqual(alarm_events(), [("system_error", 1), ("state_change", 0)])
+        self.opc.received["system_error"] = True
+        self.assertEqual(alarm_events(), [("system_error", 1), ("state_change", 0), ("system_error", 1)])
+
     def test_pending_start_and_mode_allow_sequence_without_claiming_state(self):
         self.opc.feedback_active = False
         self.assertFalse(self.bridge.process_command("MODE_MANUAL", "pt")[0])

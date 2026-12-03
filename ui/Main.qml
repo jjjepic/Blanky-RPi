@@ -2068,6 +2068,16 @@ ApplicationWindow {
         }
     }
 
+    PlcAlarmPopup {
+        objectName: "plcAlarmPopup"
+        themePalette: theme
+        language: blanky.language
+        alarmState: blanky.plcAlarmState
+        noticedAt: blanky.plcAlarmNoticeTime
+        visible: noticedAt.length > 0
+        onAcknowledged: blanky.dismissPlcAlarmNotice()
+    }
+
     Popup {
         id: ttsSpeedPopover
         parent: Overlay.overlay

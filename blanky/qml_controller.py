@@ -99,6 +99,8 @@ class BlankyController(QObject):
     audioSelectedProfileChanged = Signal()
     audioDiagnosticLogTextChanged = Signal()
     stateCompactChanged = Signal()
+    plcAlarmStateChanged = Signal()
+    plcAlarmNoticeTimeChanged = Signal()
     communicationSettingsChanged = Signal()
     controlModeChanged = Signal()
     openAiKeyConfiguredChanged = Signal()
@@ -307,6 +309,8 @@ class BlankyController(QObject):
         self._mic_noise_gate_enabled = False
         self._mic_noise_reduction_enabled = False
         self._state_compact = ""
+        self._plc_alarm_state = "unconfirmed"
+        self._plc_alarm_notice_time = ""
         self._listening = False
         self._sync_audio_input_state(force=True)
         self._audio_selected_profile = get_audio_input_preset()
@@ -651,6 +655,37 @@ class BlankyController(QObject):
     @Property(str, notify=stateCompactChanged)
     def stateCompact(self):
         return self._state_compact
+
+    @Property(str, notify=plcAlarmStateChanged)
+    def plcAlarmState(self):
+        return self._plc_alarm_state
+
+    @Property(str, notify=plcAlarmNoticeTimeChanged)
+    def plcAlarmNoticeTime(self):
+        return self._plc_alarm_notice_time
+
+    @Slot()
+    def dismissPlcAlarmNotice(self):
+        if self._plc_alarm_notice_time:
+            self._plc_alarm_notice_time = ""
+            self.plcAlarmNoticeTimeChanged.emit()
+
+    def _update_plc_alarm_state(self, snapshot: dict) -> None:
+        value = snapshot.get("plc_received", {}).get("system_error") if snapshot.get("plc_available") else None
+        state = "unconfirmed" if value is None else "active" if value else "cleared"
+        if state != self._plc_alarm_state:
+            self._plc_alarm_state = state
+            self.plcAlarmStateChanged.emit()
+
+    @staticmethod
+    def _is_plc_alarm(event: dict) -> bool:
+        return (event.get("source") == "plc" and event.get("command") == "PLC_STATE"
+                and event.get("reason") == "system_error")
+
+    def _show_plc_alarm_notice(self, event: dict) -> None:
+        if self._is_plc_alarm(event):
+            self._plc_alarm_notice_time = str(event.get("time") or datetime.now().strftime("%H:%M:%S"))
+            self.plcAlarmNoticeTimeChanged.emit()
 
     @Property(str, notify=controlModeChanged)
     def controlMode(self):
@@ -1778,8 +1813,11 @@ class BlankyController(QObject):
             source = self._source_label(str(ev.get("source") or ""))
             status = self._event_status_label(ev)
             command = self._event_command_label(ev)
+            alarm = self._is_plc_alarm(ev)
             is_previous_session = int(ev.get("generation", 0) or 0) < current_generation
-            color = "#6d8290" if is_previous_session else self._event_visual_color(event_color_command(ev), bool(ev.get("accepted")))
+            color = ("#6d8290" if is_previous_session and not alarm else
+                     self._event_visual_color(event_color_command(ev), bool(ev.get("accepted")) and not alarm))
+            emphasis = "font-weight:bold;" if alarm else ""
             if compact:
                 detail_lines = [detail]
             else:
@@ -1792,7 +1830,7 @@ class BlankyController(QObject):
             event_rows = [prefix + detail_lines[0]]
             event_rows.extend(continuation + line for line in detail_lines[1:])
             rich_rows.extend(
-                f"<span style='color:{color};'>{html.escape(row)}</span>"
+                f"<span style='color:{color};{emphasis}'>{html.escape(row)}</span>"
                 for row in event_rows
             )
         event_font_size = round(12 * self._appearance_text_scale)
@@ -1801,9 +1839,11 @@ class BlankyController(QObject):
     def _build_monitor_events_summary(self, snapshot: dict) -> str:
         rows = []
         for event, _, detail in self._event_view_entries(snapshot.get("events", []), "simple"):
-            color = self._event_visual_color(event_color_command(event), bool(event.get("accepted")))
+            alarm = self._is_plc_alarm(event)
+            color = self._event_visual_color(event_color_command(event), bool(event.get("accepted")) and not alarm)
+            emphasis = "font-weight:bold;" if alarm else ""
             time = html.escape(str(event.get("time") or ""))
-            rows.append(f"<p style='margin:0 0 6px 0;color:{color};'>{time} &nbsp; {html.escape(detail)}</p>")
+            rows.append(f"<p style='margin:0 0 6px 0;color:{color};{emphasis}'>{time} &nbsp; {html.escape(detail)}</p>")
         return "".join(rows)
 
     def _event_status_label(self, event: dict) -> str:
@@ -2175,6 +2215,7 @@ class BlankyController(QObject):
         self._set_datetime(datetime.now().strftime("%d/%m/%Y  %H:%M:%S"))
 
         snapshot = self._bridge.get_snapshot()
+        self._update_plc_alarm_state(snapshot)
         health = self._bridge.health()
         self._bridge.publish_monitor_health(health)
         mic = audio_info()
@@ -2235,6 +2276,7 @@ class BlankyController(QObject):
                                       group=bool(ev.get("accepted")), group_key=command_group_key(command),
                                       localized=localized)
             elif ev.get("source") == "plc" and ev.get("reason") in {"state_observed", "state_change", "system_error"}:
+                self._show_plc_alarm_notice(ev)
                 if ev.get("reason") == "state_change" and (ev.get("request_pending") or not (
                     ev.get("plc_key") == "start" or
                     ev.get("plc_key") in {"mode_fast", "mode_ideal", "mode_manual", "mode_change"}
