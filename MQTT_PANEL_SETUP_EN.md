@@ -135,6 +135,8 @@ For advanced diagnostics, the existing topics remain available:
 
 The `MQTT Phone` card in Blanky's interface shows activity for 30 seconds after receiving a valid message. `events/last_command` contains the latest attempt even if rejected; `events/rejected` is not a substitute for the accessible `monitor/en/last_message`.
 
+The card logs and CSV/PDF exports show when requests reached Blanky and how long it took to handle and log them. IoT MQTT Panel does not send its publication timestamp on these topics, so network transit time is not measured.
+
 ### Text-Bot on the phone
 
 IoT MQTT Panel can send complete phrases rather than only button codes. Add a **Text Input** for each mode you want to use:

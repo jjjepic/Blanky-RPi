@@ -3,6 +3,7 @@ import os
 import re
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Optional, Tuple
 
@@ -40,6 +41,18 @@ _TEST_PULSE_SECONDS = 2.0
 _TEST_PULSE_COMMANDS = frozenset({
     "CYL_C_EXTEND", "CYL_D_EXTEND", "ROBOT_TO_METAL", "ROBOT_TO_NONMETAL",
 })
+
+
+@dataclass(frozen=True)
+class _MqttReceipt:
+    received_at: datetime
+    started_at: float
+
+    def log_fields(self) -> dict:
+        return {
+            "mqtt_received_at": self.received_at.isoformat(timespec="milliseconds"),
+            "mqtt_processing_ms": round((time.monotonic() - self.started_at) * 1000, 2),
+        }
 
 
 class MQTTBridge:
@@ -191,6 +204,7 @@ class MQTTBridge:
     def _on_message(self, client, userdata, msg):
         if getattr(msg, "retain", False):
             return
+        receipt = _MqttReceipt(datetime.now(), time.monotonic())
         topic = str(msg.topic or "")
         topic_suffix = self._extract_suffix(topic)
         if not topic_suffix:
@@ -210,22 +224,20 @@ class MQTTBridge:
 
         mode = self._PHONE_TEXT_TOPICS.get(topic_suffix)
         if mode:
-            if getattr(msg, "retain", False):
-                return
-            self._last_mqtt_panel_rx = time.monotonic()
+            self._last_mqtt_panel_rx = receipt.started_at
             try:
                 payload = msg.payload.decode("utf-8").strip() if len(msg.payload) <= 4000 else ""
             except UnicodeDecodeError:
                 payload = ""
             if not payload or len(payload) > self._MAX_PHONE_TEXT_LENGTH:
-                self._mqtt_activity.record(f"text_{mode}", "rejected", topic=topic)
+                self._mqtt_activity.record(f"text_{mode}", "rejected", topic=topic, **receipt.log_fields())
                 self._publish_phone_text_response(
                     "Escreve um pedido até 1000 caracteres.",
                     "Enter a request of up to 1000 characters.",
                 )
                 return
             if self._mobile_text_handler is None:
-                self._mqtt_activity.record(f"text_{mode}", "not_ready", topic=topic)
+                self._mqtt_activity.record(f"text_{mode}", "not_ready", topic=topic, **receipt.log_fields())
                 self._publish_phone_text_response(
                     "Text-Bot indisponível. Tenta novamente.",
                     "Text-Bot unavailable. Please try again.",
@@ -233,14 +245,15 @@ class MQTTBridge:
                 return
             self._publish_phone_text_response("A interpretar...", "Interpreting...")
             try:
-                self._mqtt_activity.record(f"text_{mode}", "received", topic=topic)
                 self._mobile_text_handler(payload, mode)
             except Exception:
-                self._mqtt_activity.record(f"text_{mode}", "failed", topic=topic)
+                self._mqtt_activity.record(f"text_{mode}", "failed", topic=topic, **receipt.log_fields())
                 self._publish_phone_text_response(
                     "Text-Bot indisponível. Tenta novamente.",
                     "Text-Bot unavailable. Please try again.",
                 )
+            else:
+                self._mqtt_activity.record(f"text_{mode}", "received", topic=topic, **receipt.log_fields())
             return
 
         payload = msg.payload.decode("utf-8", errors="ignore").strip()
@@ -256,8 +269,9 @@ class MQTTBridge:
             return
 
         # Comando recebido do telemovel (IoT MQTT Panel) no mesmo topico usado pela voz.
-        self._last_mqtt_panel_rx = time.monotonic()
-        self.process_command(command=command, lang=self._ui_lang, source="mqtt_panel", emit_pulse=False)
+        self._last_mqtt_panel_rx = receipt.started_at
+        self.process_command(command=command, lang=self._ui_lang, source="mqtt_panel", emit_pulse=False,
+                             mqtt_receipt=receipt)
 
     def _connect(self):
         self._connected = False
@@ -614,6 +628,8 @@ class MQTTBridge:
         source: str = "voice",
         emit_pulse: Optional[bool] = None,
         bypass_workflow: bool = False,
+        *,
+        mqtt_receipt: _MqttReceipt | None = None,
     ) -> Tuple[bool, Optional[str]]:
         self._synchronize_plc()
         with self._lock:
@@ -645,7 +661,8 @@ class MQTTBridge:
             if reason:
                 msg = rejection_message(reason, lang, command)
                 self._publish_rejected(command, reason)
-                self._add_event(command=command, source=source, accepted=False, detail=msg, reason=reason)
+                self._add_event(command=command, source=source, accepted=False, detail=msg, reason=reason,
+                                mqtt_receipt=mqtt_receipt)
                 if source == "mqtt_panel" and target:
                     self._publish_phone_control(target[0])
                 return False, msg
@@ -655,7 +672,8 @@ class MQTTBridge:
                 reason = "opcua_unavailable"
                 msg = rejection_message(reason, lang, command)
                 self._publish_rejected(command, reason)
-                self._add_event(command=command, source=source, accepted=False, detail=msg, reason=reason)
+                self._add_event(command=command, source=source, accepted=False, detail=msg, reason=reason,
+                                mqtt_receipt=mqtt_receipt)
                 if source == "mqtt_panel":
                     self._publish_phone_control(target[0])
                 return False, msg
@@ -674,7 +692,7 @@ class MQTTBridge:
                     en += " OPC UA send failed; the command did not reach the machine by this route."
                 self._add_event(command, source, True, pt if lang == "pt" else en,
                                 reason="local_sent" if record_id is not False else "local_only",
-                                detail_pt=pt, detail_en=en)
+                                detail_pt=pt, detail_en=en, mqtt_receipt=mqtt_receipt)
                 return True, pt if lang == "pt" else en
             if command == "STOP" and "start" in self._pending_commands:
                 self._add_event(self._pending_commands["start"]["command"], "opcua", False,
@@ -690,6 +708,7 @@ class MQTTBridge:
             self._add_event(
                 command=command, source=source, accepted=True,
                 detail=self._response_for_command(command, lang), reason="queued", request_id=record_id,
+                mqtt_receipt=mqtt_receipt,
             )
             return True, None
 
@@ -809,7 +828,7 @@ class MQTTBridge:
     def _add_event(self, command: str, source: str, accepted: bool, detail: Optional[str], reason: str = "",
                    detail_pt: str = "", detail_en: str = "", plc_key: str = "", plc_value: int | None = None,
                    request_pending: bool = False, request_id: int | None = None, plc_quality: str = "confirmed",
-                   observed_at: datetime | None = None):
+                   observed_at: datetime | None = None, mqtt_receipt: _MqttReceipt | None = None):
         now = observed_at or datetime.now()
         event = {
             "id": self._next_event_id,
@@ -829,6 +848,8 @@ class MQTTBridge:
             "reason": reason,
             "generation": self._event_generation,
         }
+        if mqtt_receipt is not None:
+            event.update(mqtt_receipt.log_fields())
         if command == "PLC_STATE":
             event["system_stopped"] = (self._control_mode == "plc" and self.state.get("start") == 0
                                        and self.state_quality.get("start") == "confirmed")

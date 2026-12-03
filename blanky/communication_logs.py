@@ -13,7 +13,7 @@ METRICS = {
     "microphone": ("capture_ms", "duration_ms"),
     "openai": ("duration_ms",),
     "opcua": ("queue_ms", "write_ms", "return_ms"),
-    "mqtt_phone": (),
+    "mqtt_phone": ("mqtt_processing_ms",),
 }
 
 
@@ -47,6 +47,7 @@ def log_columns(channel, lang):
         "queue_ms": ("Fila (ms)", "Queue (ms)"),
         "write_ms": ("Escrita (ms)", "Write (ms)"),
         "return_ms": ("Retorno (ms)", "Return (ms)"),
+        "mqtt_processing_ms": ("Tratamento (ms)", "Handling (ms)"),
         "detail": ("Descrição", "Description"),
     }
     return [(key, _label(lang, *labels[key])) for key in
@@ -230,8 +231,9 @@ def mqtt_rows(records, events, lang, describe_event):
         detail = row.get("topic") or ""
         if row.get("code") is not None:
             detail = f"{_label(lang, 'Código', 'Code')}: {row['code']}"
-        rows.append(dict(time=row["time"], operation=_label(lang, *operations[row["operation"]]),
-                         status=status_label(row["status"], lang), detail=detail))
+        rows.append(dict(time=row.get("mqtt_received_at") or row["time"], operation=_label(lang, *operations[row["operation"]]),
+                         status=status_label(row["status"], lang), detail=detail,
+                         mqtt_processing_ms=row.get("mqtt_processing_ms")))
     for event in events:
         status = event["reason"]
         if status == "written":
@@ -240,9 +242,9 @@ def mqtt_rows(records, events, lang, describe_event):
                           "disconnected", "feedback_lost", "endpoint_changed", "stale_or_endpoint_changed",
                           "superseded", "superseded_by_stop", "no_fresh_transition", "local_only", "local_sent"}:
             status = "ok" if event["accepted"] else "rejected"
-        rows.append(dict(time=event.get("timestamp", event["time"]),
+        rows.append(dict(time=event.get("mqtt_received_at") or event.get("timestamp", event["time"]),
                          operation=event["command"], status=status_label(status, lang),
-                         detail=describe_event(event)))
+                         detail=describe_event(event), mqtt_processing_ms=event.get("mqtt_processing_ms")))
     return rows
 
 

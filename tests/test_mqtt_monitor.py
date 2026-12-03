@@ -235,6 +235,7 @@ class MonitorBridgeTests(unittest.TestCase):
         self.assertEqual(bridge.client.messages[-2][1], "Escreve um pedido até 1000 caracteres.")
         history = bridge.mqtt_activity_records()
         self.assertEqual([row["status"] for row in history], ["received", "received", "rejected", "rejected", "rejected"])
+        self.assertTrue(all(row["mqtt_processing_ms"] >= 0 and row["mqtt_received_at"] for row in history))
         self.assertNotIn("modo manual", str(history))
 
     def test_phone_route_reports_online_fallback(self):

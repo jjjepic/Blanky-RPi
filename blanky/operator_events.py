@@ -103,8 +103,9 @@ def summarize_events(events: list[dict]) -> list[dict]:
             index = request_rows[request_id]
             first = rows[index]
             rows[index] = {**event, "id": first["id"], "time": first["time"], "source": first["source"]}
-            if "timestamp" in first:
-                rows[index]["timestamp"] = first["timestamp"]
+            for field in ("timestamp", "mqtt_received_at", "mqtt_processing_ms"):
+                if field in first:
+                    rows[index][field] = first[field]
     return rows
 
 

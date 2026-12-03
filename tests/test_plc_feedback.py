@@ -9,7 +9,7 @@ from unittest.mock import patch
 from blanky.mqtt_service import MQTTBridge
 from blanky import opcua_service
 from blanky.opcua_nodes import RECEIVE_NODE_IDENTIFIERS
-from blanky.operator_events import compact_events
+from blanky.operator_events import compact_events, summarize_events
 from blanky.plc_state import STATE_KEYS, project_plc_state
 
 
@@ -443,6 +443,32 @@ class PLCBridgeTests(unittest.TestCase):
         self.start_manual()
         message = types.SimpleNamespace(topic="blanky/mqtt_motor_1", payload=b"1", retain=True)
         self.bridge._on_message(None, None, message)
+        self.assertEqual(self.opc.records, [])
+
+    def test_phone_command_keeps_its_receipt_timing_after_plc_feedback(self):
+        self.start_manual()
+        message = types.SimpleNamespace(topic="blanky/mqtt_motor_1", payload=b"1", retain=False)
+        self.bridge._on_message(None, None, message)
+        queued = self.bridge.get_snapshot()["events"][-1]
+        self.assertEqual(queued["reason"], "queued")
+        self.assertGreaterEqual(queued["mqtt_processing_ms"], 0)
+        self.assertRegex(queued["mqtt_received_at"], r"T\d{2}:\d{2}:\d{2}\.\d{3}$")
+
+        self.opc.write()
+        self.opc.received["motor_1_off"] = False
+        self.opc.observe("motor_1_on")
+        phone, = [event for event in summarize_events(self.bridge.get_snapshot()["events"])
+                  if event["source"] == "mqtt_panel"]
+        self.assertEqual(phone["reason"], "state_observed")
+        self.assertEqual(phone["mqtt_received_at"], queued["mqtt_received_at"])
+        self.assertEqual(phone["mqtt_processing_ms"], queued["mqtt_processing_ms"])
+
+    def test_rejected_phone_command_still_has_receipt_timing(self):
+        message = types.SimpleNamespace(topic="blanky/mqtt_motor_1", payload=b"1", retain=False)
+        self.bridge._on_message(None, None, message)
+        event = self.bridge.get_snapshot()["events"][-1]
+        self.assertFalse(event["accepted"])
+        self.assertGreaterEqual(event["mqtt_processing_ms"], 0)
         self.assertEqual(self.opc.records, [])
 
     def test_phone_controls_follow_pending_requests_without_changing_monitored_state(self):

@@ -149,6 +149,8 @@ Para diagnóstico avançado, continuam disponíveis:
 
 O cartão `MQTT Telemóvel` na interface Blanky mostra atividade durante 30 segundos depois de receber uma mensagem válida. `events/last_command` contém a última tentativa, mesmo que seja recusada; `events/rejected` não substitui `monitor/pt/last_message` para leitura acessível.
 
+Nos registos do cartão e nos ficheiros CSV e PDF, os pedidos recebidos mostram a hora de chegada ao Blanky e o tempo de tratamento local até ao registo. O IoT MQTT Panel não envia a hora de publicação nestes tópicos, pelo que o tempo de envio pela rede não é medido.
+
 ### Text-Bot no telemóvel
 
 O IoT MQTT Panel pode enviar frases completas, e não apenas os códigos dos botões. Acrescente um **Text Input** para cada modo que quiser utilizar:

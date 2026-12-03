@@ -1322,11 +1322,12 @@ class BlankyController(QObject):
                                "Duration of each service request, not the full interaction."),
                     "microphone": ("Captação e duração registadas para cada pedido identificado na interação por voz.",
                                    "Capture and duration recorded for each request identified in the voice interaction."),
-                    "mqtt_phone": ("Mensagens e pedidos observados pelo Blanky; não confirma entrega ao telemóvel.",
-                                   "Messages and requests observed by Blanky; does not confirm delivery to the phone."),
+                    "mqtt_phone": ("Tratamento: da chegada ao registo no Blanky. Não mede o tempo de envio pela rede.",
+                                   "Handling: from arrival to logging in Blanky. It does not measure network transit time."),
                 }
                 self._write_events_pdf(path, rows, headers, title,
-                                       log_note=metric_help[channel][0 if pt else 1])
+                                       log_note=metric_help[channel][0 if pt else 1],
+                                       log_widths=(154, 118, 112, 82) if channel == "mqtt_phone" else None)
         except Exception as exc:
             self._set_status(self._tr("export_error", error=exc))
             return False
@@ -2040,12 +2041,13 @@ class BlankyController(QObject):
         report_title: str | None = None,
         *,
         log_note: str | None = None,
+        log_widths: tuple[int, ...] | None = None,
     ) -> None:
         """Create a self-contained, cross-platform PDF report without external tools."""
         page_width, page_height = 842, 595  # A4 landscape in PDF points.
         margin = 32
         if log_note is not None:
-            widths = [132, 118, 112, *([66] * (len(headers) - 4))]
+            widths = list(log_widths) if log_widths else [132, 118, 112, *([66] * (len(headers) - 4))]
         elif len(headers) == 2:
             widths = [88]
         elif len(headers) == 6:

@@ -63,7 +63,8 @@ FloatingPanel {
     function metrics(row) {
         var fields = [
             ["capture_ms", "commLogCapture"], ["duration_ms", "commLogDuration"],
-            ["queue_ms", "commLogQueue"], ["write_ms", "commLogWrite"], ["return_ms", "commLogReturn"]
+            ["queue_ms", "commLogQueue"], ["write_ms", "commLogWrite"], ["return_ms", "commLogReturn"],
+            ["mqtt_processing_ms", "commLogMqttProcessing"]
         ]
         return fields.filter(function(pair) { return typeof row[pair[0]] === "number" })
                      .map(function(pair) { return panel.t(pair[1]) + ": " + row[pair[0]] + " ms" })
@@ -139,7 +140,9 @@ FloatingPanel {
                             Layout.fillWidth: true
                             spacing: 8
                             Label {
-                                text: modelData.time.replace("T", " ").split(".")[0]
+                                text: typeof modelData.mqtt_processing_ms === "number"
+                                    ? modelData.time.replace("T", " ")
+                                    : modelData.time.replace("T", " ").split(".")[0]
                                 color: panel.mutedText
                                 font.pixelSize: Math.round(11 * panel.textScale)
                             }
