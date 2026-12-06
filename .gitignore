@@ -17,6 +17,7 @@ audio/*.wav
 exports/
 *.csv
 *.pdf
+!plc/*.pdf
 
 # Operating-system and editor files
 .DS_Store

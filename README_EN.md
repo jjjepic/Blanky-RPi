@@ -122,6 +122,8 @@ blanky/       Command logic, audio, MQTT, OPC UA and the QML controller
 ui/           QML interface and PT/EN translations
 assets/       Logos for each visual mode
 raspberrypi/  Launcher and desktop shortcut
+plc/          TIA Portal project and PLC/HMI documentation
+robot/        RAPID program for the ABB robot
 exports/      Locally generated exports, not versioned
 audio/        Locally generated temporary audio, not versioned
 ```
