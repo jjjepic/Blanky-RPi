@@ -1,6 +1,7 @@
 import types
 import threading
 import unittest
+from unittest.mock import patch
 
 from blanky.mqtt_monitor import health_monitor_updates, state_monitor_updates
 from blanky.communication_logs import SessionActivity
@@ -119,6 +120,7 @@ class MonitorBridgeTests(unittest.TestCase):
         bridge._event_generation = 0
         bridge._last_mqtt_panel_rx = 0.0
         bridge._last_monitor_sync = float("-inf")
+        bridge._last_phone_state_publish = float("-inf")
         bridge._control_mode = "plc"
         bridge._pending_commands = {}
         bridge._test_pulses = {}
@@ -203,6 +205,40 @@ class MonitorBridgeTests(unittest.TestCase):
         bridge._on_message(bridge.client, None, message)
         self.assertEqual(bridge.client.messages, [])
 
+    def test_phone_returning_without_a_sync_request_gets_current_state_periodically(self):
+        bridge = self._bridge()
+        bridge.process_command = lambda *args, **kwargs: self.fail("Refresh must not dispatch a command")
+        bridge.state.update(start=1, mode_manual=1, motor_1=1)
+        with patch("blanky.mqtt_service.time.monotonic", return_value=100.0):
+            bridge._on_connect(bridge.client, None, None, 0)
+        bridge.client.messages.clear()
+        # The dashboard missed a state change while in the background.
+        bridge.state["motor_1"] = 0
+        bridge._pending_commands["motor_2"] = {"target": 1}
+        with patch("blanky.mqtt_service.time.monotonic", return_value=109.9):
+            self.assertFalse(bridge.refresh_phone_state())
+        self.assertEqual(bridge.client.messages, [])
+        with patch("blanky.mqtt_service.time.monotonic", return_value=110.0):
+            self.assertTrue(bridge.refresh_phone_state())
+            self.assertFalse(bridge.refresh_phone_state())
+
+        published = {topic: payload for topic, payload, _ in bridge.client.messages}
+        self.assertEqual(published["blanky/monitor/availability"], "online")
+        self.assertEqual(published["blanky/monitor/mode"], "manual")
+        self.assertEqual(published["blanky/state/motor_1"], "0")
+        self.assertEqual(published["blanky/monitor/pt/motor_1"], "Desligado")
+        self.assertEqual(published["blanky/controls/motor_1"], "0")
+        self.assertEqual(published["blanky/state/motor_2"], "0")
+        self.assertEqual(published["blanky/controls/motor_2"], "1")
+        self.assertTrue(all(options["retain"] for _, _, options in bridge.client.messages))
+        self.assertTrue(all(topic.startswith(("blanky/state/", "blanky/state_quality/", "blanky/controls/",
+                                              "blanky/monitor/")) for topic in published))
+        bridge.client.messages.clear()
+        bridge._connected = False
+        with patch("blanky.mqtt_service.time.monotonic", return_value=130.0):
+            self.assertFalse(bridge.refresh_phone_state())
+        self.assertEqual(bridge.client.messages, [])
+
     def test_phone_text_is_dispatched_without_replaying_retained_requests(self):
         bridge = self._bridge()
         received = []
@@ -235,6 +271,7 @@ class MonitorBridgeTests(unittest.TestCase):
         self.assertEqual(bridge.client.messages[-2][1], "Escreve um pedido até 1000 caracteres.")
         history = bridge.mqtt_activity_records()
         self.assertEqual([row["status"] for row in history], ["received", "received", "rejected", "rejected", "rejected"])
+        self.assertTrue(all(row["mqtt_processing_ms"] >= 0 and row["mqtt_received_at"] for row in history))
         self.assertNotIn("modo manual", str(history))
 
     def test_phone_route_reports_online_fallback(self):

@@ -10,6 +10,9 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable
+import wave
+
+from blanky.audio_diagnostics import cancel_reason, request_cancel
 
 
 PRIORITY = {"informative": 10, "operational": 20, "requested": 30, "critical": 40}
@@ -118,6 +121,9 @@ class AudioCoordinator:
             if key not in seen:
                 latest.append((part, localized))
                 seen.add(key)
+        if len(latest) != len(self._pending_group):
+            _LOG.info("Audio cancel stage=group reason=operational_group_replaced count=%d",
+                      len(self._pending_group) - len(latest))
         latest.reverse()
         voice, speed, language = self._group_options
         translations = {}
@@ -140,6 +146,7 @@ class AudioCoordinator:
         self._sequence += 1
         job = SpeechJob(text, voice, float(speed), language, PRIORITY[priority],
                         self._generation, self._sequence, remember, localized, control_keys)
+        job.cancel.audio_job_id = job.sequence
         self._inflight[job.sequence] = job
         executor = self._urgent_executor if job.priority >= PRIORITY["requested"] else self._normal_executor
         executor.submit(self._synthesize_job, job)
@@ -177,10 +184,11 @@ class AudioCoordinator:
                 path = ""
                 if (self._active and job.priority == PRIORITY["critical"]
                         and job.priority > self._active.priority):
-                    self._active.cancel.set()
+                    self._cancel_job(self._active, f"critical_preemption_by_{job.sequence}", "playing")
                 self._condition.notify_all()
         except Exception as exc:
-            self._report("error", f"TTS: {type(exc).__name__}: {exc}")
+            if not job.cancel.is_set():
+                self._report("error", f"TTS: {type(exc).__name__}: {exc}")
         finally:
             with self._condition:
                 self._inflight.pop(job.sequence, None)
@@ -210,10 +218,11 @@ class AudioCoordinator:
                         for job in earlier:
                             if (job.created_at + self._order_wait <= time.monotonic()
                                     and job.control_keys and job.control_keys <= candidate.control_keys):
-                                job.cancel.set()
-                                self._report("stale", "TTS: superseded operational response exceeded ordering deadline")
+                                if self._cancel_job(job, f"operational_superseded_by_{candidate.sequence}", "synthesis"):
+                                    self._report("stale", "TTS: superseded operational response exceeded ordering deadline")
                 _, _, job, path = heapq.heappop(self._ready)
                 if job.generation != self._generation:
+                    self._cancel_job(job, "stale_generation", "queued")
                     self._unlink(path)
                     continue
                 self._active = job
@@ -222,7 +231,7 @@ class AudioCoordinator:
             def started():
                 nonlocal delivered
                 with self._condition:
-                    if job.cancel.is_set() or job.generation != self._generation or self._capturing:
+                    if job.cancel.is_set() or self._active is not job or self._capturing:
                         return
                     delivered = True
                 if job.remember:
@@ -232,16 +241,38 @@ class AudioCoordinator:
                     except RuntimeError as exc:
                         _LOG.warning("Audio delivery notification unavailable: %s", exc)
 
+            started_at = time.monotonic()
+            expected = self._wav_duration(path)
+            result = "error"
+            _LOG.info("Speech start job=%d priority=%d language=%s wav_s=%s",
+                      job.sequence, job.priority, job.language, expected)
             try:
                 self._report("playing", job.text)
                 played = self._play(path, job.cancel, started)
-                if played is False and not delivered and not job.cancel.is_set():
+                if job.cancel.is_set():
+                    result = "cancelled"
+                elif played is False and not delivered:
+                    result = "skipped"
                     self._report("skipped", "Audio output is muted or unavailable")
-                elif not delivered and not job.cancel.is_set():
+                elif not delivered or played is False:
                     self._report("error", "Playback: audio was not delivered")
+                else:
+                    result = "played"
             except Exception as exc:
-                self._report("error", f"Playback: {type(exc).__name__}: {exc}")
+                if job.cancel.is_set():
+                    result = "cancelled"
+                else:
+                    self._report("error", f"Playback: {type(exc).__name__}: {exc}")
             finally:
+                report = getattr(job.cancel, "audio_playback_report", None)
+                _LOG.info("Speech end job=%d result=%s wav_s=%s expected_s=%s actual_s=%s elapsed_s=%.3f "
+                          "backend=%s device=%s api=%s rate_hz=%s underflows=%s fallback=%s cancel_reason=%s",
+                          job.sequence, result, expected, getattr(report, "expected_s", None),
+                          getattr(report, "played_s", None), time.monotonic() - started_at,
+                          getattr(report, "backend", "-"), getattr(report, "device", "-"),
+                          getattr(report, "api", "-"), getattr(report, "sample_rate", None),
+                          getattr(report, "underflows", None), getattr(report, "fallback", None),
+                          cancel_reason(job.cancel))
                 self._unlink(path)
                 with self._condition:
                     if self._active is job:
@@ -258,26 +289,48 @@ class AudioCoordinator:
         except RuntimeError as exc:
             _LOG.warning("Audio state notification unavailable: %s", exc)
 
-    def cancel_pending(self, *, capture: bool | None = None):
+    @staticmethod
+    def _wav_duration(path: str) -> float | None:
+        try:
+            with wave.open(path, "rb") as handle:
+                return round(handle.getnframes() / handle.getframerate(), 3)
+        except (wave.Error, EOFError, OSError):
+            return None
+
+    @staticmethod
+    def _cancel_job(job: SpeechJob, reason: str, stage: str) -> bool:
+        if not request_cancel(job.cancel, reason):
+            return False
+        _LOG.info("Audio cancel job=%d stage=%s reason=%s", job.sequence, stage, reason)
+        return True
+
+    def cancel_pending(self, *, capture: bool | None = None, reason: str = "cancel_pending",
+                       interrupt: bool = False):
         """Invalidate queued/late TTS without waiting in the caller's thread."""
         with self._condition:
             self._generation += 1
             if capture is not None:
                 self._capturing = capture
-            if self._active:
-                self._active.cancel.set()
+            if self._active and (interrupt or capture is True):
+                self._cancel_job(self._active, reason, "playing")
+            for job in self._inflight.values():
+                if job is not self._active:
+                    self._cancel_job(job, reason, "synthesis")
             if self._group_timer:
                 self._group_timer.cancel()
                 self._group_timer = None
+            if self._pending_group:
+                _LOG.info("Audio cancel stage=group reason=%s count=%d", reason, len(self._pending_group))
             self._pending_group = []
             self._group_options = None
-            for _, _, _, path in self._ready:
+            for _, _, job, path in self._ready:
+                self._cancel_job(job, reason, "queued")
                 self._unlink(path)
             self._ready = []
             self._condition.notify_all()
 
-    def begin_capture(self):
-        self.cancel_pending(capture=True)
+    def begin_capture(self, reason: str = "begin_capture"):
+        self.cancel_pending(capture=True, reason=reason)
 
     def wait_for_quiet(self, timeout: float = 3.0) -> bool:
         deadline = time.monotonic() + timeout
@@ -292,9 +345,9 @@ class AudioCoordinator:
             self._condition.notify_all()
 
     def close(self):
-        self.cancel_pending()
         with self._condition:
             self._closed = True
+            self.cancel_pending(reason="shutdown", interrupt=True)
             self._condition.notify_all()
         self._normal_executor.shutdown(wait=False, cancel_futures=True)
         self._urgent_executor.shutdown(wait=False, cancel_futures=True)

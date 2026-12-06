@@ -3,6 +3,7 @@ import unittest
 from blanky.command_messages import plc_observation_message
 from blanky.communication_logs import (
     LOG_LIMIT, SessionActivity, csv_value, log_columns, microphone_rows, mqtt_rows, opcua_observation_rows, opcua_rows,
+    openai_rows,
 )
 
 
@@ -13,6 +14,18 @@ TIMING = {
 
 
 class CommunicationLogTests(unittest.TestCase):
+    def test_openai_distinguishes_empty_intents_and_locally_protected_queries(self):
+        record = {"time": "10:00:00", "operation": "IA", "status": "ok",
+                  "duration_ms": 150, "request_text": "Qual é o modo ativo?"}
+        empty, guarded = openai_rows([
+            dict(record, interpretation=()),
+            dict(record, interpretation=(("command", "MODE_FAST", "", ""),),
+                 used_interpretation=(("query", "QUERY_MODE", "", ""),)),
+        ], "pt")
+        self.assertIn("Nenhuma intenção identificada", empty["detail"])
+        self.assertIn("Interpretação: modo rápido", guarded["detail"])
+        self.assertIn("Usado pelo Blanky: consultar o modo ativo", guarded["detail"])
+
     def test_opcua_separates_write_from_observation(self):
         rows = opcua_rows([TIMING, {**TIMING, "ack_ms": 1900, "ack_status": "state_observed"}],
                           "pt", str.upper, plc_observation_message)
@@ -42,6 +55,21 @@ class CommunicationLogTests(unittest.TestCase):
         rows = mqtt_rows([], [{"command": "START", "time": "10:00:00", "reason": "written", "accepted": True}],
                          "pt", lambda event: "")
         self.assertEqual(rows[0]["status"], "A aguardar retorno")
+
+    def test_mqtt_rows_use_receipt_time_and_keep_unmeasured_values_blank(self):
+        received_at = "2026-12-03T10:00:00.123"
+        receipt = {"mqtt_received_at": received_at, "mqtt_processing_ms": 1.65}
+        records = [
+            {"operation": "broker", "status": "connected", "time": "10:00:00"},
+            {"operation": "text_offline", "status": "received", "time": "10:00:01", **receipt},
+        ]
+        events = [{"command": "START", "time": "10:00:01", "reason": "queued", "accepted": True, **receipt}]
+        broker, text, command = mqtt_rows(records, events, "pt", lambda event: "")
+        self.assertIsNone(broker["mqtt_processing_ms"])
+        for row in (text, command):
+            self.assertEqual(row["time"], received_at)
+            self.assertEqual(row["mqtt_processing_ms"], 1.65)
+        self.assertIn(("mqtt_processing_ms", "Tratamento (ms)"), log_columns("mqtt_phone", "pt"))
 
     def test_history_is_limited_and_returns_a_copy(self):
         activity = SessionActivity()

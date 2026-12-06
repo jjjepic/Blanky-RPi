@@ -11,6 +11,8 @@ for key in SINGLE_ADVANCE_CYLINDERS:
 
 
 def event_color_command(event: dict) -> str:
+    if event.get("red_blink_count"):
+        return "RED_ON"
     command = str(event.get("command") or "")
     if command == "PLC_STATE":
         return _COMMAND_BY_STATE.get((event.get("plc_key"), event.get("plc_value")), command)
@@ -46,6 +48,13 @@ def _state_message(key: str, value: int, lang: str) -> str:
 def operator_message(event: dict, lang: str, fallback: str = "") -> str:
     pt = lang == "pt"
     command, reason = str(event.get("command") or ""), event.get("reason")
+    if count := event.get("red_blink_count"):
+        on = event["plc_value"] == 1
+        if pt:
+            return (f"Luz vermelha intermitente ({count} alterações). "
+                    f"Último estado observado: {'acesa' if on else 'apagada'}.")
+        return (f"Red light blinking ({count} changes). "
+                f"Last observed state: {'on' if on else 'off'}.")
     if reason in {"queued", "written"}:
         return pending_message(command, lang)
     if reason == "system_error":
@@ -94,15 +103,47 @@ def summarize_events(events: list[dict]) -> list[dict]:
             index = request_rows[request_id]
             first = rows[index]
             rows[index] = {**event, "id": first["id"], "time": first["time"], "source": first["source"]}
-            if "timestamp" in first:
-                rows[index]["timestamp"] = first["timestamp"]
+            for field in ("timestamp", "mqtt_received_at", "mqtt_processing_ms"):
+                if field in first:
+                    rows[index][field] = first[field]
+    return rows
+
+
+def operator_event_rows(events: list[dict]) -> list[dict]:
+    """Fold consecutive stopped-system red light changes for display only."""
+    rows = []
+    run = []
+
+    def flush():
+        if len(run) >= 3:
+            rows.append({**run[-1], "red_blink_count": len(run)})
+        else:
+            rows.extend(run)
+        run.clear()
+
+    for event in summarize_events(events):
+        red_change = (event.get("command") == "PLC_STATE" and event.get("source") == "plc"
+                      and event.get("reason") == "state_change" and event.get("plc_key") == "light_red"
+                      and event.get("system_stopped") is True
+                      and event.get("plc_value") in (0, 1)
+                      and event.get("request_id") is None and not event.get("request_pending"))
+        if not red_change:
+            flush()
+            rows.append(event)
+            continue
+        if run and any(event.get(key) != run[-1].get(key) for key in ("generation", "plc_epoch")):
+            flush()
+        if run and event["plc_value"] == run[-1]["plc_value"]:
+            flush()
+        run.append(event)
+    flush()
     return rows
 
 
 def compact_events(events: list[dict]) -> list[dict]:
     """Keep unsolicited PLC changes, but omit redundant mode deactivations."""
     return [
-        event for event in summarize_events(events)
+        event for event in operator_event_rows(events)
         if event.get("command") != "PLC_STATE"
         or not event.get("plc_key", "").startswith("mode_")
         or event.get("plc_value") == 1

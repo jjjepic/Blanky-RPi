@@ -1,5 +1,26 @@
 # Validação do áudio coordenado no Raspberry Pi
 
+## Comparar a saída USB sem abrir o Blanky
+
+Fecha o Blanky e executa os testes na pasta do projeto, no terminal da sessão gráfica e com o mesmo utilizador do ensaio com `speaker-test`. O diagnóstico não usa Qt, rede, PLC nem OpenAI. Se não indicares um WAV de fala com 5 a 8 segundos, gera uma amostra local com `espeak-ng`.
+
+```bash
+sudo apt install alsa-utils espeak-ng
+source venv/bin/activate
+python -m tools.diagnose_audio_output --list-devices
+python -m tools.diagnose_audio_output --mode compare --alsa-device default 2>&1 | tee /tmp/blanky-audio-saida.log
+python -m tools.diagnose_audio_output --mode app --with-mic --listen 2>&1 | tee /tmp/blanky-audio-microfone.log
+python -u main.py 2>&1 | tee /tmp/blanky-audio-app.log
+```
+
+`compare` executa dez reproduções com a função do Blanky em PortAudio persistente e dez com `aplay -D default`, sem mudar de via em caso de falha. Se o PortAudio não listar uma saída chamada `default`, indica uma saída virtual da lista, por exemplo `--portaudio-device pulse` se existir, ou o respetivo índice. `app` usa a configuração real do Blanky; `--with-mic` abre o microfone antes de cada reprodução, sem guardar áudio. Em `--listen`, indica se ouviste perda de sílabas ou um corte, porque uma duração normal e zero *underflows* não garantem que o adaptador reproduziu tudo.
+
+No Raspberry Pi, a predefinição é `aplay` no PCM ALSA `default`, a 48 kHz, estéreo e S16_LE. O PortAudio usa o dispositivo explícito, a mesma taxa e canais, mantendo a saída aberta entre respostas e libertando-a antes da captura. `BLANKY_AUDIO_OUTPUT_BACKEND=portaudio`, `BLANKY_AUDIO_PORTAUDIO_DEVICE` e `BLANKY_AUDIO_ALSA_DEVICE` permitem escolher outra via ou dispositivo. No fim de cada tentativa, verifica o dispositivo/API, a duração esperada e observada, os *underflows*, a eventual mudança de via e o motivo de cancelamento. No caso de `aplay`, a duração observada é a duração do processo, incluindo o arranque; no PortAudio é estimada a partir do relógio de saída.
+
+Para repetir o caminho antigo (formato de origem e abertura por WAV), usa `python -m tools.diagnose_audio_output --mode legacy`. Para comparar o sinal inicial antes de uma resposta a frio, repete `--mode aplay --repeats 3 --gap-seconds 8` com `--lead-seconds 0.22` e com `--lead-seconds 0.50`. A predefinição no Blanky é 0,50 s, ajustável com `BLANKY_AUDIO_SPEECH_LEAD_SECONDS`. Depois, com a interface, confirma que duas respostas sucessivas não se cortam e que iniciar uma gravação interrompe a anterior, com `cancel_reason=startVoice` no registo. Uma mensagem crítica, silenciar a saída ou fechar a aplicação também podem terminar a fala em curso, com o motivo registado.
+
+## Validação com a interface e a maquete
+
 Esta lista complementa os testes automáticos sem hardware. Faz os testes com a maquete em estado seguro e confirma os comandos no registo de Eventos e no PLC; a fala **não** é prova de posição física.
 
 1. Inicia o Blanky com microfone e saída de áudio. Envia três comandos de botão em menos de um segundo. Confirma que os três Eventos aparecem logo, que o PLC recebe os comandos e que a confirmação falada é agrupada sem repetir estados antigos.

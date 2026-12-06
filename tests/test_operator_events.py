@@ -1,6 +1,8 @@
 import unittest
 
-from blanky.operator_events import compact_events, event_color_command, operator_message, pending_message, summarize_events
+from blanky.operator_events import (
+    compact_events, event_color_command, operator_event_rows, operator_message, pending_message, summarize_events,
+)
 
 
 def event(number, reason, *, request_id=None, command="MOTOR_1_OFF", source="opcua", **fields):
@@ -8,7 +10,40 @@ def event(number, reason, *, request_id=None, command="MOTOR_1_OFF", source="opc
             "command": command, "source": source, "reason": reason, **fields}
 
 
+def red_light(number, value, *, stopped=True, **fields):
+    return event(number, "state_change", command="PLC_STATE", source="plc", plc_key="light_red",
+                 plc_value=value, system_stopped=stopped, **fields)
+
+
 class OperatorEventTests(unittest.TestCase):
+    def test_blink_group_uses_latest_actual_state_without_changing_the_history(self):
+        events = [red_light(1, 1), red_light(2, 0), red_light(3, 1), red_light(4, 0)]
+        for rows in (operator_event_rows(events), compact_events(events)):
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["id"], 4)
+            self.assertEqual(event_color_command(rows[0]), "RED_ON")
+            self.assertEqual(operator_message(rows[0], "pt"),
+                             "Luz vermelha intermitente (4 alterações). Último estado observado: apagada.")
+        self.assertEqual(summarize_events(events), events)
+        self.assertTrue(all("red_blink_count" not in item for item in events))
+
+    def test_does_not_group_single_pulses_unsafe_assumptions_or_requested_light_changes(self):
+        events = [
+            red_light(1, 1), red_light(2, 0),
+            red_light(3, 1, request_pending=True),
+            red_light(4, 0, stopped=False),
+            red_light(5, 1, stopped=None),
+            red_light(6, 0, plc_epoch=1), red_light(7, 1, plc_epoch=1),
+            red_light(8, 0, plc_epoch=2),
+        ]
+        self.assertEqual(operator_event_rows(events), events)
+        self.assertEqual(operator_message(events[1], "pt"), "Luz vermelha apagada.")
+
+    def test_fast_mode_confirmation_uses_the_short_operator_text(self):
+        row = event(12, "state_observed", command="MODE_FAST", source="plc",
+                    detail_pt="O PLC comunica o modo rápido ativo.")
+        self.assertEqual(operator_message(row, "pt"), "Modo rápido ativo.")
+
     def test_external_plc_event_uses_the_equivalent_command_color(self):
         checks = [("start", 0, "STOP"), ("mode_fast", 1, "MODE_FAST"),
                   ("motor_1", 1, "MOTOR_1_ON"), ("motor_2", 0, "MOTOR_2_OFF"),

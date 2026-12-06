@@ -3,6 +3,7 @@ import os
 import re
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Optional, Tuple
 
@@ -42,11 +43,24 @@ _TEST_PULSE_COMMANDS = frozenset({
 })
 
 
+@dataclass(frozen=True)
+class _MqttReceipt:
+    received_at: datetime
+    started_at: float
+
+    def log_fields(self) -> dict:
+        return {
+            "mqtt_received_at": self.received_at.isoformat(timespec="milliseconds"),
+            "mqtt_processing_ms": round((time.monotonic() - self.started_at) * 1000, 2),
+        }
+
+
 class MQTTBridge:
     _PHONE_TEXT_TOPICS = {"textbot/online": "online", "textbot/offline": "offline"}
     _MAX_PHONE_TEXT_LENGTH = 1000
     _MONITOR_SYNC_TOPIC = "monitor/sync"
     _MONITOR_SYNC_INTERVAL = 2.0
+    _PHONE_STATE_REFRESH_INTERVAL = 10.0
 
     def __init__(self):
         self.enabled = bool(MQTT_ENABLED)
@@ -70,6 +84,7 @@ class MQTTBridge:
         self._opcua = get_opcua_bridge()
         self._last_mqtt_panel_rx = 0.0
         self._last_monitor_sync = float("-inf")
+        self._last_phone_state_publish = float("-inf")
         self._monitor_health_cache: dict[str, str] = {}
         self._mobile_text_handler: Optional[Callable[[str, str], None]] = None
 
@@ -166,7 +181,6 @@ class MQTTBridge:
             self._last_monitor_sync = float("-inf")
             self._subscribe_command_topics()
             self.publish_all_state()
-            self._publish("monitor/availability", "online")
             if self._events:
                 self._publish_monitor_event(self._events[-1])
             else:
@@ -191,6 +205,7 @@ class MQTTBridge:
     def _on_message(self, client, userdata, msg):
         if getattr(msg, "retain", False):
             return
+        receipt = _MqttReceipt(datetime.now(), time.monotonic())
         topic = str(msg.topic or "")
         topic_suffix = self._extract_suffix(topic)
         if not topic_suffix:
@@ -205,27 +220,24 @@ class MQTTBridge:
                     self._mqtt_activity.record("sync", "received", topic=topic)
                     self.publish_all_state()
                     self.publish_monitor_health(self.health(), force=True)
-                    self._publish("monitor/availability", "online")
             return
 
         mode = self._PHONE_TEXT_TOPICS.get(topic_suffix)
         if mode:
-            if getattr(msg, "retain", False):
-                return
-            self._last_mqtt_panel_rx = time.monotonic()
+            self._last_mqtt_panel_rx = receipt.started_at
             try:
                 payload = msg.payload.decode("utf-8").strip() if len(msg.payload) <= 4000 else ""
             except UnicodeDecodeError:
                 payload = ""
             if not payload or len(payload) > self._MAX_PHONE_TEXT_LENGTH:
-                self._mqtt_activity.record(f"text_{mode}", "rejected", topic=topic)
+                self._mqtt_activity.record(f"text_{mode}", "rejected", topic=topic, **receipt.log_fields())
                 self._publish_phone_text_response(
                     "Escreve um pedido até 1000 caracteres.",
                     "Enter a request of up to 1000 characters.",
                 )
                 return
             if self._mobile_text_handler is None:
-                self._mqtt_activity.record(f"text_{mode}", "not_ready", topic=topic)
+                self._mqtt_activity.record(f"text_{mode}", "not_ready", topic=topic, **receipt.log_fields())
                 self._publish_phone_text_response(
                     "Text-Bot indisponível. Tenta novamente.",
                     "Text-Bot unavailable. Please try again.",
@@ -233,14 +245,15 @@ class MQTTBridge:
                 return
             self._publish_phone_text_response("A interpretar...", "Interpreting...")
             try:
-                self._mqtt_activity.record(f"text_{mode}", "received", topic=topic)
                 self._mobile_text_handler(payload, mode)
             except Exception:
-                self._mqtt_activity.record(f"text_{mode}", "failed", topic=topic)
+                self._mqtt_activity.record(f"text_{mode}", "failed", topic=topic, **receipt.log_fields())
                 self._publish_phone_text_response(
                     "Text-Bot indisponível. Tenta novamente.",
                     "Text-Bot unavailable. Please try again.",
                 )
+            else:
+                self._mqtt_activity.record(f"text_{mode}", "received", topic=topic, **receipt.log_fields())
             return
 
         payload = msg.payload.decode("utf-8", errors="ignore").strip()
@@ -256,8 +269,9 @@ class MQTTBridge:
             return
 
         # Comando recebido do telemovel (IoT MQTT Panel) no mesmo topico usado pela voz.
-        self._last_mqtt_panel_rx = time.monotonic()
-        self.process_command(command=command, lang=self._ui_lang, source="mqtt_panel", emit_pulse=False)
+        self._last_mqtt_panel_rx = receipt.started_at
+        self.process_command(command=command, lang=self._ui_lang, source="mqtt_panel", emit_pulse=False,
+                             mqtt_receipt=receipt)
 
     def _connect(self):
         self._connected = False
@@ -385,11 +399,26 @@ class MQTTBridge:
 
     def publish_all_state(self):
         self._synchronize_plc()
+        self._publish_phone_state(force=True)
+
+    def refresh_phone_state(self) -> bool:
+        """Repair a resumed dashboard that missed an update without resubscribing."""
+        return self._publish_phone_state(force=False)
+
+    def _publish_phone_state(self, *, force: bool) -> bool:
         with self._lock:
+            if not self.enabled or not self._connected:
+                return False
+            now = time.monotonic()
+            if not force and now - self._last_phone_state_publish < self._PHONE_STATE_REFRESH_INTERVAL:
+                return False
+            self._last_phone_state_publish = now
             self._publish_control_mode()
             for key, value in self.state.items():
                 self._publish(f"state/{key}", value if value is not None else "unknown", retain=True)
                 self._publish(f"state_quality/{key}", self.state_quality[key], retain=True)
+            self._publish("monitor/availability", "online")
+            return True
 
     def _synchronize_plc(self):
         with self._lock:
@@ -403,36 +432,27 @@ class MQTTBridge:
             received = dict(health.get("received") or {})
             state, quality = project_plc_state(received, available)
             observations = observable_plc_states(state, quality)
-            alarm_known = state["system_error"] is not None
+            alarm_value = state["system_error"]
             epoch = health.get("feedback_epoch")
             if self._control_mode == "test":
                 self._plc_available = available
                 self._plc_received = received if available else {}
                 self._last_valid_read = str(health.get("last_valid_read") or "")
                 # A real PLC alarm must remain visible even while other states are local.
-                if alarm_known:
-                    self._plc_error_latched = bool(received.get("system_error"))
+                self._update_plc_alarm(alarm_value)
                 alarm = self._plc_error_latched
-                alarm_value = int(alarm)
-                alarm_quality = "confirmed" if alarm_known and alarm else "unavailable" if alarm else "local"
-                if self.state["system_error"] != alarm_value or self.state_quality["system_error"] != alarm_quality:
-                    self.state["system_error"] = alarm_value
+                alarm_quality = "confirmed" if alarm_value == 1 else "unavailable" if alarm else "local"
+                if self.state["system_error"] != int(alarm) or self.state_quality["system_error"] != alarm_quality:
+                    self.state["system_error"] = int(alarm)
                     self.state_quality["system_error"] = alarm_quality
-                    self._publish("state/system_error", alarm_value, retain=True)
+                    self._publish("state/system_error", int(alarm), retain=True)
                     self._publish("state_quality/system_error", alarm_quality, retain=True)
-                    if alarm:
-                        self._add_event("PLC_STATE", "plc", True,
-                                        plc_change_message("system_error", 1, self._ui_lang),
-                                        reason="system_error",
-                                        detail_pt=plc_change_message("system_error", 1, "pt"),
-                                        detail_en=plc_change_message("system_error", 1, "en"))
                 return
             new_baseline = epoch != self._plc_epoch or (available and not self._plc_available)
             self._plc_epoch = epoch
             self._plc_available = available
             self._plc_received = received if available else {}
-            if alarm_known:
-                self._plc_error_latched = bool(received.get("system_error"))
+            self._update_plc_alarm(alarm_value)
             self._last_valid_read = str(health.get("last_valid_read") or "")
             if new_baseline or not available:
                 self._last_known = dict(observations)
@@ -452,7 +472,7 @@ class MQTTBridge:
                     self._publish(f"state/{key}", value if value is not None else "unknown", retain=True)
                     self._publish(f"state_quality/{key}", quality[key], retain=True)
                 observation = observations.get(key)
-                if available and not new_baseline and observation is not None:
+                if key != "system_error" and available and not new_baseline and observation is not None:
                     observed_value, observed_quality = observation
                     if self._last_known.get(key) != observation:
                         pending = self._pending_commands.get(key, {})
@@ -495,6 +515,12 @@ class MQTTBridge:
                                     detail_en="The request could not be confirmed by the PLC state.", request_id=pending["record_id"])
                     del self._pending_commands[key]
                     self._publish_phone_control(key)
+
+    def _update_plc_alarm(self, value: int | None) -> None:
+        # A missing read must not clear an alarm or announce it again on reconnection.
+        if value is not None and bool(value) != self._plc_error_latched:
+            self._plc_error_latched = bool(value)
+            self._add_plc_observation("system_error", (value, "confirmed"), None)
 
     def _add_plc_observation(self, key: str, observation: tuple[int, str], request_id: int | None,
                              observed_at: datetime | None = None):
@@ -541,8 +567,7 @@ class MQTTBridge:
             self._plc_available = available
             self._plc_epoch = health.get("feedback_epoch")
             self._plc_received = dict(health.get("received") or {}) if available else {}
-            if projected["system_error"] is not None:
-                self._plc_error_latched = bool(self._plc_received.get("system_error"))
+            self._update_plc_alarm(projected["system_error"])
             self._last_known = observable_plc_states(projected, quality)
             new_state = {key: 0 for key in STATE_KEYS} if mode == "test" else projected
             new_quality = {key: "local" for key in STATE_KEYS} if mode == "test" else quality
@@ -618,6 +643,8 @@ class MQTTBridge:
         source: str = "voice",
         emit_pulse: Optional[bool] = None,
         bypass_workflow: bool = False,
+        *,
+        mqtt_receipt: _MqttReceipt | None = None,
     ) -> Tuple[bool, Optional[str]]:
         self._synchronize_plc()
         with self._lock:
@@ -649,7 +676,8 @@ class MQTTBridge:
             if reason:
                 msg = rejection_message(reason, lang, command)
                 self._publish_rejected(command, reason)
-                self._add_event(command=command, source=source, accepted=False, detail=msg, reason=reason)
+                self._add_event(command=command, source=source, accepted=False, detail=msg, reason=reason,
+                                mqtt_receipt=mqtt_receipt)
                 if source == "mqtt_panel" and target:
                     self._publish_phone_control(target[0])
                 return False, msg
@@ -659,7 +687,8 @@ class MQTTBridge:
                 reason = "opcua_unavailable"
                 msg = rejection_message(reason, lang, command)
                 self._publish_rejected(command, reason)
-                self._add_event(command=command, source=source, accepted=False, detail=msg, reason=reason)
+                self._add_event(command=command, source=source, accepted=False, detail=msg, reason=reason,
+                                mqtt_receipt=mqtt_receipt)
                 if source == "mqtt_panel":
                     self._publish_phone_control(target[0])
                 return False, msg
@@ -678,7 +707,7 @@ class MQTTBridge:
                     en += " OPC UA send failed; the command did not reach the machine by this route."
                 self._add_event(command, source, True, pt if lang == "pt" else en,
                                 reason="local_sent" if record_id is not False else "local_only",
-                                detail_pt=pt, detail_en=en)
+                                detail_pt=pt, detail_en=en, mqtt_receipt=mqtt_receipt)
                 return True, pt if lang == "pt" else en
             if command == "STOP" and "start" in self._pending_commands:
                 self._add_event(self._pending_commands["start"]["command"], "opcua", False,
@@ -694,6 +723,7 @@ class MQTTBridge:
             self._add_event(
                 command=command, source=source, accepted=True,
                 detail=self._response_for_command(command, lang), reason="queued", request_id=record_id,
+                mqtt_receipt=mqtt_receipt,
             )
             return True, None
 
@@ -813,7 +843,7 @@ class MQTTBridge:
     def _add_event(self, command: str, source: str, accepted: bool, detail: Optional[str], reason: str = "",
                    detail_pt: str = "", detail_en: str = "", plc_key: str = "", plc_value: int | None = None,
                    request_pending: bool = False, request_id: int | None = None, plc_quality: str = "confirmed",
-                   observed_at: datetime | None = None):
+                   observed_at: datetime | None = None, mqtt_receipt: _MqttReceipt | None = None):
         now = observed_at or datetime.now()
         event = {
             "id": self._next_event_id,
@@ -833,6 +863,12 @@ class MQTTBridge:
             "reason": reason,
             "generation": self._event_generation,
         }
+        if mqtt_receipt is not None:
+            event.update(mqtt_receipt.log_fields())
+        if command == "PLC_STATE":
+            event["system_stopped"] = (self._control_mode == "plc" and self.state.get("start") == 0
+                                       and self.state_quality.get("start") == "confirmed")
+            event["plc_epoch"] = self._plc_epoch
         self._next_event_id += 1
         self._events.append(event)
         self._publish_monitor_event(event)

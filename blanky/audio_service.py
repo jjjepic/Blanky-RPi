@@ -4,15 +4,21 @@ import tempfile
 import threading
 import time
 import logging
+import math
+import re
+import sys
 from collections import deque
+from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
 import scipy.io.wavfile as wav
 import sounddevice as sd
-from scipy.signal import butter, istft, lfilter, stft
+from scipy.signal import butter, istft, lfilter, resample_poly, stft
 
+from blanky.audio_diagnostics import PlaybackReport, cancel_reason, request_cancel
 from blanky.config import (
+    AUDIO_ALSA_DEVICE,
     AUDIO_FILTER_ENABLED,
     AUDIO_HIGHPASS_HZ,
     AUDIO_MAX_GAIN,
@@ -21,6 +27,9 @@ from blanky.config import (
     AUDIO_NOISE_GATE_FACTOR,
     AUDIO_NOISE_PROFILE_SUBTRACT_ENABLED,
     AUDIO_NOISE_SUBTRACT_FACTOR,
+    AUDIO_OUTPUT_BACKEND,
+    AUDIO_PORTAUDIO_DEVICE,
+    AUDIO_SPEECH_LEAD_SECONDS,
     AUDIO_VAD_CALIBRATION_SECONDS,
     AUDIO_VAD_MAX_RECORD_SECONDS,
     AUDIO_VAD_MIN_RECORD_SECONDS,
@@ -43,9 +52,11 @@ _AUDIO_OUTPUT_VOLUME = 1.0
 _PLAYBACK_LOCK = threading.Lock()
 _PLAYBACK_SERIAL_LOCK = threading.Lock()
 _ACTIVE_PLAY_CANCEL: Optional[threading.Event] = None
-_ACTIVE_APLAY: Optional[subprocess.Popen] = None
 _LOG = logging.getLogger(__name__)
-_SPEECH_LEAD_SECONDS = 0.22
+OUTPUT_RATE = 48000
+OUTPUT_CHANNELS = 2
+_SPEECH_LEAD_SECONDS = AUDIO_SPEECH_LEAD_SECONDS
+_SPEECH_TAIL_SECONDS = 0.12
 
 _SETTINGS_LIMITS = {
     "calibration_seconds": (0.08, 1.20),
@@ -319,13 +330,7 @@ def _spectral_subtract(
 def _resolve_input_device() -> Optional[int]:
     if DEVICE_ID is not None:
         return int(DEVICE_ID)
-
-    default = sd.default.device
-    if isinstance(default, (tuple, list)) and len(default) >= 1 and default[0] is not None:
-        return int(default[0])
-    if isinstance(default, int):
-        return int(default)
-    return None
+    return int(sd.query_devices(kind="input")["index"])
 
 
 def _choose_sample_rate(device: Optional[int]) -> int:
@@ -362,21 +367,53 @@ def init_audio():
     global _ACTIVE_INPUT_DEVICE, _ACTIVE_FS
     _ACTIVE_INPUT_DEVICE = _resolve_input_device()
     _ACTIVE_FS = _choose_sample_rate(_ACTIVE_INPUT_DEVICE)
-    sd.default.device = (_ACTIVE_INPUT_DEVICE, None)
-    sd.default.samplerate = _ACTIVE_FS
+    info = sd.query_devices(_ACTIVE_INPUT_DEVICE, "input")
+    _LOG.info("Audio input route device=%s: %s api=%s rate_hz=%d output_rate_hz=%d",
+              _ACTIVE_INPUT_DEVICE, info["name"], _host_api(info), _ACTIVE_FS, OUTPUT_RATE)
 
 
 def record_wav(path: str, seconds: int = SECONDS, fs: Optional[int] = None):
     """Retry once after a device disappears or its input stream fails."""
     global _ACTIVE_INPUT_DEVICE, _ACTIVE_FS
-    try:
-        return _record_wav_once(path, seconds, fs)
-    except Exception as exc:
-        _LOG.warning("Audio capture failed; re-detecting the input device: %s", exc)
-        _ACTIVE_INPUT_DEVICE = None
-        _ACTIVE_FS = None
-        init_audio()
-        return _record_wav_once(path, seconds, fs)
+    with _PLAYBACK_SERIAL_LOCK:
+        _PORTAUDIO.close("release_usb_before_capture")
+        for attempt in range(2):
+            started = time.monotonic()
+            try:
+                if _ACTIVE_FS is None:
+                    init_audio()
+                _LOG.info("Audio capture start device=%s rate_hz=%s attempt=%d",
+                          _ACTIVE_INPUT_DEVICE, fs or _ACTIVE_FS, attempt + 1)
+                result = _record_wav_once(path, seconds, fs)
+            except Exception:
+                _LOG.info("Audio capture end result=error elapsed_s=%.3f attempt=%d",
+                          time.monotonic() - started, attempt + 1)
+                _ACTIVE_INPUT_DEVICE = _ACTIVE_FS = None
+                if attempt:
+                    raise
+                _LOG.warning("Audio capture failed; re-detecting the input device", exc_info=True)
+            else:
+                _LOG.info("Audio capture end result=recorded elapsed_s=%.3f device=%s rate_hz=%s overflows=%d",
+                          time.monotonic() - started, _ACTIVE_INPUT_DEVICE, fs or _ACTIVE_FS,
+                          _LAST_RECORD_DIAG.get("input_overflows", 0))
+                return result
+
+
+def probe_audio_input(seconds: float = 0.25) -> int:
+    """Open and read the real microphone route without retaining any samples."""
+    with _PLAYBACK_SERIAL_LOCK:
+        _PORTAUDIO.close("release_usb_before_capture_probe")
+        if _ACTIVE_FS is None:
+            init_audio()
+        _LOG.info("Audio capture probe start device=%s rate_hz=%s requested_s=%.3f",
+                  _ACTIVE_INPUT_DEVICE, _ACTIVE_FS, seconds)
+        start = time.monotonic()
+        with sd.InputStream(device=_ACTIVE_INPUT_DEVICE, samplerate=_ACTIVE_FS,
+                            channels=1, dtype="float32") as stream:
+            _, overflowed = stream.read(round(seconds * _ACTIVE_FS))
+        _LOG.info("Audio capture probe end elapsed_s=%.3f overflows=%d",
+                  time.monotonic() - start, int(overflowed))
+        return int(overflowed)
 
 
 def _record_wav_once(path: str, seconds: int = SECONDS, fs: Optional[int] = None):
@@ -414,6 +451,7 @@ def _record_wav_once(path: str, seconds: int = SECONDS, fs: Optional[int] = None
     end_reason = "max_record_reached"
     attack_frames = 0
     attack_confirm_frames = 2
+    input_overflows = 0
 
     with sd.InputStream(
         samplerate=current_fs,
@@ -425,6 +463,7 @@ def _record_wav_once(path: str, seconds: int = SECONDS, fs: Optional[int] = None
         while len(noise_rms_values) < calibration_frames:
             block, overflowed = stream.read(frame_samples)
             if overflowed:
+                input_overflows += 1
                 continue
             arr = np.asarray(block, dtype=np.float32).reshape(-1)
             if arr.size == 0:
@@ -449,6 +488,7 @@ def _record_wav_once(path: str, seconds: int = SECONDS, fs: Optional[int] = None
         while frames_since_speech < max_record_frames:
             block, overflowed = stream.read(frame_samples)
             if overflowed:
+                input_overflows += 1
                 continue
 
             arr = np.asarray(block, dtype=np.float32).reshape(-1)
@@ -535,6 +575,7 @@ def _record_wav_once(path: str, seconds: int = SECONDS, fs: Optional[int] = None
     wait_duration_s = waited_frames * frame_seconds
     _LAST_RECORD_DIAG = {
         "sample_rate": current_fs,
+        "input_overflows": input_overflows,
         "frame_ms": frame_ms,
         "noise_floor_rms": noise_floor,
         "trigger_rms": trigger_rms,
@@ -590,63 +631,203 @@ def _normalize_audio_for_playback(data, *, speech: bool = False) -> tuple[np.nda
     return audio, int(sr)
 
 
-def _prime_speech_output(audio: np.ndarray, sr: int) -> np.ndarray:
+def _prime_speech_output(audio: np.ndarray, sr: int, lead_seconds: float = _SPEECH_LEAD_SECONDS) -> np.ndarray:
     # Some outputs mute between streams. A quiet, faded lead-in wakes them before speech.
-    count = round(sr * _SPEECH_LEAD_SECONDS)
+    count = round(sr * lead_seconds)
+    if not count:
+        return audio
     time_axis = np.arange(count, dtype=np.float32) / sr
     primer = (0.01 * _AUDIO_OUTPUT_VOLUME * np.sin(2 * np.pi * 440 * time_axis)
-              * np.sin(np.pi * time_axis / _SPEECH_LEAD_SECONDS) ** 2).astype(np.float32)
+              * np.sin(np.pi * time_axis / lead_seconds) ** 2).astype(np.float32)
     if audio.ndim == 2:
         primer = np.repeat(primer[:, None], audio.shape[1], axis=1)
     return np.concatenate((primer, audio), axis=0)
 
 
-def _play_with_system_fallback(audio: np.ndarray, sr: int, cancel: threading.Event,
-                               on_started=None, *, lead_seconds: float = 0.0) -> bool:
-    global _ACTIVE_APLAY
+def _prepare_output(data, speech: bool, lead_seconds: float) -> tuple[np.ndarray, float]:
+    audio, sr = _normalize_audio_for_playback(data, speech=speech)
+    if audio.size == 0 or sr <= 0:
+        raise ValueError("Invalid or empty WAV")
+    if sr != OUTPUT_RATE:
+        factor = math.gcd(sr, OUTPUT_RATE)
+        audio = resample_poly(audio, OUTPUT_RATE // factor, sr // factor, axis=0)
+    if audio.ndim == 1 or audio.shape[1] == 1:
+        audio = np.repeat(audio.reshape(-1, 1), OUTPUT_CHANNELS, axis=1)
+    elif audio.shape[1] != OUTPUT_CHANNELS:
+        audio = np.repeat(audio.mean(axis=1, keepdims=True), OUTPUT_CHANNELS, axis=1)
+    speech_seconds = len(audio) / OUTPUT_RATE
+    if speech:
+        audio = _prime_speech_output(audio, OUTPUT_RATE, lead_seconds)
+        audio = np.pad(audio, ((0, round(_SPEECH_TAIL_SECONDS * OUTPUT_RATE)), (0, 0)))
+    return np.ascontiguousarray(np.clip(audio, -1.0, 1.0), dtype=np.float32), speech_seconds
+
+
+def _host_api(info: dict) -> str:
+    return str(sd.query_hostapis(info["hostapi"])["name"])
+
+
+def _resolve_output_device(selector: str) -> tuple[int, str, str]:
+    if selector.isdecimal():
+        index = int(selector)
+        info = sd.query_devices(index, "output")
+    elif not selector:
+        info = sd.query_devices(kind="output")
+        index = int(info["index"])
+    else:
+        candidates = [
+            (index, info) for index, info in enumerate(sd.query_devices())
+            if info["max_output_channels"] >= OUTPUT_CHANNELS
+            and info["name"].casefold() == selector.casefold()
+        ]
+        if not candidates:
+            raise RuntimeError(f"No PortAudio stereo output named {selector!r}; use a listed device or ALSA aplay")
+        index, info = candidates[0]
+    return index, f"{index}: {info['name']}", _host_api(info)
+
+
+@dataclass
+class _OutputBuffer:
+    samples: np.ndarray
+    cancel: threading.Event
+    lead_frames: int
+    cursor: int = 0
+    started_at: float | None = None
+    speech_at: float | None = None
+    ends_at: float | None = None
+    underflows: int = 0
+
+
+class _PersistentOutput:
+    """PortAudio owns the callback thread; playback callers are serialized."""
+
+    def __init__(self):
+        self.stream = None
+        self.device = None
+        self.buffer = None
+
+    def _callback(self, outdata, frames, clock, status):
+        outdata.fill(0)
+        item = self.buffer
+        if item is None or item.cancel.is_set():
+            return
+        if status.output_underflow and (item.ends_at is None or time.monotonic() < item.ends_at):
+            item.underflows += 1
+        count = min(frames, len(item.samples) - item.cursor)
+        if count <= 0:
+            return
+        latency = float(clock.outputBufferDacTime - clock.currentTime)
+        if clock.outputBufferDacTime <= 0 or not math.isfinite(latency) or latency < 0:
+            stream = self.stream
+            latency = float(stream.latency) if stream is not None else 0.0
+        dac_at = time.monotonic() + latency
+        if item.started_at is None:
+            item.started_at = dac_at
+        if item.speech_at is None and item.cursor <= item.lead_frames < item.cursor + count:
+            item.speech_at = dac_at + (item.lead_frames - item.cursor) / OUTPUT_RATE
+        outdata[:count] = item.samples[item.cursor:item.cursor + count]
+        item.cursor += count
+        if item.cursor == len(item.samples):
+            item.ends_at = dac_at + count / OUTPUT_RATE
+
+    def close(self, reason: str):
+        stream, self.stream = self.stream, None
+        self.buffer = None
+        self.device = None
+        if stream is None:
+            return
+        _LOG.info("Audio output close backend=portaudio reason=%s", reason)
+        try:
+            stream.abort()
+        finally:
+            stream.close()
+
+    def play(self, audio, index, cancel, announce, report):
+        item = _OutputBuffer(audio, cancel, round(report.lead_s * OUTPUT_RATE))
+        try:
+            if self.stream is None or self.device != index or not self.stream.active:
+                self.close("reopen")
+                self.stream = sd.OutputStream(
+                    device=index, samplerate=OUTPUT_RATE, channels=OUTPUT_CHANNELS,
+                    dtype="float32", latency="high", blocksize=0, callback=self._callback,
+                )
+                self.device = index
+                self.stream.start()
+                _LOG.info("Audio output open backend=portaudio device=%s api=%s latency_s=%.3f",
+                          report.device, report.api, self.stream.latency)
+            self.buffer = item
+            deadline = time.monotonic() + report.expected_s + 4.0
+            while not cancel.is_set():
+                now = time.monotonic()
+                if item.speech_at is not None and now >= item.speech_at:
+                    announce()
+                if item.ends_at is not None and now >= item.ends_at:
+                    return True
+                if not self.stream.active or now >= deadline:
+                    raise RuntimeError("PortAudio stopped or did not finish delivering the WAV")
+                cancel.wait(0.01)
+            self.close(cancel_reason(cancel))
+            return False
+        except Exception:
+            self.close("stream_failure")
+            raise
+        finally:
+            if item.started_at is not None:
+                report.played_s = max(0.0, min(time.monotonic(), item.ends_at or math.inf) - item.started_at)
+            report.underflows = item.underflows
+            self.buffer = None
+
+
+_PORTAUDIO = _PersistentOutput()
+
+
+def _play_aplay(audio: np.ndarray, cancel: threading.Event, announce, report: PlaybackReport) -> bool:
     fd, tmp_path = tempfile.mkstemp(prefix="blanky_playback_", suffix=".wav")
     os.close(fd)
-    process = None
     audio_i16 = (np.clip(audio, -1.0, 1.0) * 32767.0).astype(np.int16)
     try:
-        wav.write(tmp_path, int(sr), audio_i16)
+        wav.write(tmp_path, OUTPUT_RATE, audio_i16)
         if cancel.is_set():
             return False
-        process = subprocess.Popen(["aplay", tmp_path], stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.PIPE)
-        with _PLAYBACK_LOCK:
-            _ACTIVE_APLAY = process
-        if cancel.wait(max(0.03, lead_seconds)):
-            process.terminate()
-            return False
-        if process.poll() is not None:
-            error = (process.stderr.read(300) or b"").decode("utf-8", errors="replace")
-            raise RuntimeError(f"aplay exited with {process.returncode}: {error}")
-        if on_started:
-            on_started()
-        deadline = time.monotonic() + max(2.0, len(audio) / float(sr) + 2.0)
-        while process.poll() is None:
-            if cancel.wait(0.03):
-                process.terminate()
-                return False
-            if time.monotonic() >= deadline:
-                process.terminate()
-                raise TimeoutError("aplay playback timed out")
-        if process.returncode != 0:
-            error = (process.stderr.read(300) or b"").decode("utf-8", errors="replace")
-            raise RuntimeError(f"aplay exited with {process.returncode}: {error}")
-        return True
-    finally:
-        if process is not None:
+        with tempfile.TemporaryFile() as stderr:
+            start = time.monotonic()
+            process = subprocess.Popen(
+                ["aplay", "-D", report.device, "--buffer-time=250000", "--period-time=50000", tmp_path],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+                env={**os.environ, "LC_ALL": "C"},
+            )
             try:
-                process.wait(timeout=0.2)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=0.2)
-            if process.stderr:
-                process.stderr.close()
-        with _PLAYBACK_LOCK:
-            _ACTIVE_APLAY = None
+                while process.poll() is None:
+                    elapsed = time.monotonic() - start
+                    if cancel.is_set():
+                        return False
+                    if elapsed >= report.expected_s + 4.0:
+                        raise TimeoutError("aplay playback timed out")
+                    if elapsed >= max(0.03, report.lead_s):
+                        announce()
+                    cancel.wait(0.01)
+            finally:
+                report.played_s = time.monotonic() - start
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                        process.wait(timeout=0.4)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                    except ProcessLookupError:
+                        process.wait()
+                stderr.seek(0)
+                log = stderr.read().decode("utf-8", errors="replace")
+                report.underflows = len(re.findall(r"(?im)^\s*(?:underrun|underflow|xrun)\b", log))
+            if cancel.is_set():
+                return False
+            if process.returncode != 0:
+                raise RuntimeError(f"aplay exited with {process.returncode}: {log.strip()[-500:]}")
+            if report.played_s < report.expected_s - min(0.25, report.expected_s * 0.12):
+                raise RuntimeError("aplay exited before the expected end of the WAV")
+            announce()
+            return True
+    finally:
         try:
             os.unlink(tmp_path)
         except FileNotFoundError:
@@ -654,14 +835,25 @@ def _play_with_system_fallback(audio: np.ndarray, sr: int, cancel: threading.Eve
 
 
 def play_wav_interruptible(path: str, cancel: Optional[threading.Event] = None,
-                           on_started=None, *, speech: bool = True) -> bool:
+                           on_started=None, *, speech: bool = True, backend: str | None = None,
+                           alsa_device: str | None = None, portaudio_device: str | None = None,
+                           lead_seconds: float | None = None, allow_fallback: bool = True,
+                           on_report=None) -> bool:
     """Play off the UI thread; cancellation never waits for the whole WAV."""
     global _ACTIVE_PLAY_CANCEL
-    if not _AUDIO_OUTPUT_ENABLED or float(_AUDIO_OUTPUT_VOLUME) <= 0.0:
+    if not _AUDIO_OUTPUT_ENABLED or _AUDIO_OUTPUT_VOLUME <= 0.0:
+        _LOG.info("Audio output skipped reason=muted")
         return False
     if not os.path.exists(path):
         raise FileNotFoundError(path)
-    cancel = cancel or threading.Event()
+    cancel = cancel if cancel is not None else threading.Event()
+    selected = backend or AUDIO_OUTPUT_BACKEND
+    if selected not in {"aplay", "portaudio"}:
+        raise ValueError(f"Invalid audio output backend: {selected!r}")
+    alsa_device = alsa_device or AUDIO_ALSA_DEVICE
+    portaudio_device = AUDIO_PORTAUDIO_DEVICE if portaudio_device is None else portaudio_device
+    lead_seconds = (_SPEECH_LEAD_SECONDS if lead_seconds is None else lead_seconds) if speech else 0.0
+    lead_seconds = round(OUTPUT_RATE * lead_seconds) / OUTPUT_RATE
     with _PLAYBACK_SERIAL_LOCK:
         announced = False
 
@@ -673,58 +865,68 @@ def play_wav_interruptible(path: str, cancel: Optional[threading.Event] = None,
                     on_started()
 
         with _PLAYBACK_LOCK:
+            if not _AUDIO_OUTPUT_ENABLED or _AUDIO_OUTPUT_VOLUME <= 0.0:
+                _LOG.info("Audio output skipped reason=muted_while_queued")
+                return False
             _ACTIVE_PLAY_CANCEL = cancel
         try:
-            audio, sr = _normalize_audio_for_playback(wav.read(path), speech=speech)
-            if audio.size == 0:
-                raise ValueError("Audio file contains no samples")
-            if cancel.is_set():
-                return False
-            lead_seconds = _SPEECH_LEAD_SECONDS if speech else 0.0
-            if speech:
-                audio = _prime_speech_output(audio, sr)
-            try:
-                with _PLAYBACK_LOCK:
+            audio, speech_seconds = _prepare_output(wav.read(path), speech, lead_seconds)
+            attempts = [selected]
+            if allow_fallback and sys.platform.startswith("linux"):
+                attempts.append("portaudio" if selected == "aplay" else "aplay")
+            for attempt, route in enumerate(attempts):
+                report = PlaybackReport(
+                    route, alsa_device if route == "aplay" else portaudio_device or "system output",
+                    "ALSA PCM" if route == "aplay" else "PortAudio", OUTPUT_RATE, OUTPUT_CHANNELS,
+                    len(audio) / OUTPUT_RATE, speech_seconds, lead_seconds, fallback=attempt > 0,
+                )
+                start = time.monotonic()
+                job = getattr(cancel, "audio_job_id", "-")
+                _LOG.info("Audio output start job=%s backend=%s requested_device=%s rate_hz=%d channels=%d "
+                          "expected_s=%.3f speech_s=%.3f lead_s=%.3f fallback=%s",
+                          job, route, report.device, report.sample_rate, report.channels,
+                          report.expected_s, report.speech_s, report.lead_s, report.fallback)
+                try:
                     if cancel.is_set():
                         return False
-                    sd.stop()
-                    sd.play(audio, samplerate=sr, blocking=False, latency="high")
-                    stream = sd.get_stream()
-                    if not stream.active:
-                        raise RuntimeError("audio stream did not start")
-                started = time.monotonic()
-                deadline = started + len(audio) / sr + 3.0
-                while stream.active and not cancel.is_set():
-                    now = time.monotonic()
-                    if now >= deadline:
-                        raise TimeoutError("primary audio playback timed out")
-                    if now >= started + lead_seconds:
-                        announce()
-                    cancel.wait(0.02)
-                if cancel.is_set():
-                    with _PLAYBACK_LOCK:
-                        sd.stop()
-                    return False
-                if not announced:
-                    if time.monotonic() < started + lead_seconds:
-                        raise RuntimeError("audio stream stopped before the start of speech")
-                    announce()
-                status = sd.get_status()
-                if status and status.output_underflow:
-                    _LOG.warning("Audio output underrun on primary playback")
-                return True
-            except Exception as exc:
-                with _PLAYBACK_LOCK:
-                    try:
-                        sd.stop()
-                    except Exception as stop_exc:
-                        _LOG.warning("Could not reset primary audio output: %s", stop_exc)
-                if cancel.is_set():
-                    return False
-                if announced:
-                    raise
-                _LOG.warning("Primary audio output failed; trying aplay: %s", exc)
-                return _play_with_system_fallback(audio, sr, cancel, announce, lead_seconds=lead_seconds)
+                    if route == "aplay":
+                        _PORTAUDIO.close("aplay_route")
+                        played = _play_aplay(audio, cancel, announce, report)
+                    else:
+                        index, report.device, report.api = _resolve_output_device(portaudio_device)
+                        _LOG.info("Audio output route job=%s device=%s api=%s", job, report.device, report.api)
+                        played = _PORTAUDIO.play(audio, index, cancel, announce, report)
+                    report.result = "played" if played else "cancelled"
+                    return played
+                except Exception as exc:
+                    report.error = f"{type(exc).__name__}: {exc}"
+                    if cancel.is_set():
+                        return False
+                    # Never replay a reply that may already have reached the speaker.
+                    if announced or attempt + 1 == len(attempts):
+                        raise
+                    _LOG.info("Audio output fallback job=%s from=%s to=%s reason=%s",
+                              job, route, attempts[attempt + 1], report.error)
+                finally:
+                    report.elapsed_s = time.monotonic() - start
+                    report.cancel_reason = cancel_reason(cancel)
+                    if cancel.is_set() and report.result != "played":
+                        report.result = "cancelled"
+                    if report.played_s is not None and report.result != "cancelled":
+                        if report.played_s < report.expected_s - min(0.25, report.expected_s * 0.12):
+                            report.duration_anomaly = "short"
+                        elif report.played_s > report.expected_s + max(0.65, report.expected_s * 0.15):
+                            report.duration_anomaly = "long"
+                    cancel.audio_playback_report = report
+                    _LOG.info("Audio output end job=%s backend=%s device=%s api=%s rate_hz=%d channels=%d "
+                              "expected_s=%.3f actual_s=%s elapsed_s=%.3f underflows=%d anomaly=%s "
+                              "fallback=%s result=%s cancel_reason=%s error=%s",
+                              job, route, report.device, report.api, report.sample_rate, report.channels,
+                              report.expected_s, "-" if report.played_s is None else f"{report.played_s:.3f}",
+                              report.elapsed_s, report.underflows, report.duration_anomaly,
+                              report.fallback, report.result, report.cancel_reason, report.error or "-")
+                    if on_report:
+                        on_report(report)
         finally:
             with _PLAYBACK_LOCK:
                 if _ACTIVE_PLAY_CANCEL is cancel:
@@ -735,26 +937,32 @@ def play_wav(path: str):
     return play_wav_interruptible(path, speech=False)
 
 
-def stop_playback():
+def stop_playback(reason: str = "stop_playback"):
     with _PLAYBACK_LOCK:
-        if _ACTIVE_PLAY_CANCEL is not None:
-            _ACTIVE_PLAY_CANCEL.set()
-        if _ACTIVE_APLAY is not None and _ACTIVE_APLAY.poll() is None:
-            try:
-                _ACTIVE_APLAY.terminate()
-            except ProcessLookupError:
-                pass
-        try:
-            sd.stop()
-        except Exception as exc:
-            _LOG.warning("Failed to stop audio output: %s", exc)
+        cancel = _ACTIVE_PLAY_CANCEL
+        if cancel is not None and request_cancel(cancel, reason):
+            _LOG.info("Audio output cancel job=%s source=stop_playback reason=%s",
+                      getattr(cancel, "audio_job_id", "-"), reason)
+
+
+def close_audio_output():
+    stop_playback("shutdown")
+    if not _PLAYBACK_SERIAL_LOCK.acquire(timeout=1.0):
+        _LOG.info("Audio output close deferred reason=audio_io_busy")
+        return
+    try:
+        _PORTAUDIO.close("shutdown")
+    except Exception:
+        _LOG.warning("Could not close the audio output", exc_info=True)
+    finally:
+        _PLAYBACK_SERIAL_LOCK.release()
 
 
 def set_audio_output_enabled(enabled: bool):
     global _AUDIO_OUTPUT_ENABLED
     _AUDIO_OUTPUT_ENABLED = bool(enabled)
     if not _AUDIO_OUTPUT_ENABLED:
-        stop_playback()
+        stop_playback("user_muted_output")
 
 
 def is_audio_output_enabled() -> bool:

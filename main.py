@@ -9,6 +9,12 @@ import logging
 
 
 def main():
+    logging.basicConfig(
+        level=logging.WARNING,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    for logger in ("blanky.audio_service", "blanky.audio_coordinator"):
+        logging.getLogger(logger).setLevel(logging.INFO)
     ensure_dirs()
     try:
         init_audio()

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from blanky.mqtt_service import MQTTBridge
 from blanky import opcua_service
 from blanky.opcua_nodes import RECEIVE_NODE_IDENTIFIERS
-from blanky.operator_events import compact_events
+from blanky.operator_events import compact_events, summarize_events
 from blanky.plc_state import STATE_KEYS, project_plc_state
 
 
@@ -220,6 +220,27 @@ class PLCBridgeTests(unittest.TestCase):
         self.assertFalse(self.bridge.process_command("START", "pt")[0])
         self.assertEqual(self.bridge.get_snapshot()["events"][-1]["reason"], "system_error")
 
+    def test_alarm_at_first_read_is_logged_once_until_confirmed_clear(self):
+        def alarm_events():
+            return [(event["reason"], event["plc_value"]) for event in self.bridge.get_snapshot()["events"]
+                    if event["plc_key"] == "system_error"]
+
+        self.opc.received["system_error"] = True
+        self.assertEqual(alarm_events(), [("system_error", 1)])
+        self.assertEqual(alarm_events(), [("system_error", 1)])
+        self.opc.feedback_active = False
+        self.assertEqual(alarm_events(), [("system_error", 1)])
+        self.opc.feedback_active = True
+        self.opc.epoch += 1
+        self.assertEqual(alarm_events(), [("system_error", 1)])
+        self.assertTrue(self.bridge.set_control_mode("test"))
+        self.assertTrue(self.bridge.set_control_mode("plc"))
+        self.assertEqual(alarm_events(), [("system_error", 1)])
+        self.opc.received["system_error"] = False
+        self.assertEqual(alarm_events(), [("system_error", 1), ("state_change", 0)])
+        self.opc.received["system_error"] = True
+        self.assertEqual(alarm_events(), [("system_error", 1), ("state_change", 0), ("system_error", 1)])
+
     def test_pending_start_and_mode_allow_sequence_without_claiming_state(self):
         self.opc.feedback_active = False
         self.assertFalse(self.bridge.process_command("MODE_MANUAL", "pt")[0])
@@ -332,6 +353,21 @@ class PLCBridgeTests(unittest.TestCase):
         self.assertIsNone(snapshot["state"]["cyl_c"])
         self.assertEqual(snapshot["events"][-1]["reason"], "state_observed")
 
+    def test_red_light_observations_record_when_the_system_is_confirmed_stopped(self):
+        self.bridge.get_snapshot()
+        for value in (True, False, True, False):
+            self.opc.received.update(red_on=value, red_off=not value)
+            snapshot = self.bridge.get_snapshot()
+            self.assertIs(snapshot["events"][-1]["system_stopped"], True)
+            self.assertEqual(snapshot["state"]["light_red"], int(value))
+
+        self.start_manual()
+        self.opc.received.update(red_on=True, red_off=False)
+        snapshot = self.bridge.get_snapshot()
+        self.assertIs(snapshot["events"][-1]["system_stopped"], False)
+        rows = [item for item in compact_events(snapshot["events"]) if item["plc_key"] == "light_red"]
+        self.assertEqual([(item.get("red_blink_count"), item["plc_value"]) for item in rows], [(4, 0), (None, 1)])
+
     def test_short_external_pulses_reach_events_even_after_the_advance_signal_falls(self):
         with patch.object(opcua_service, "OPCUA_ENABLED", False):
             service = opcua_service.OPCUABridge()
@@ -407,6 +443,32 @@ class PLCBridgeTests(unittest.TestCase):
         self.start_manual()
         message = types.SimpleNamespace(topic="blanky/mqtt_motor_1", payload=b"1", retain=True)
         self.bridge._on_message(None, None, message)
+        self.assertEqual(self.opc.records, [])
+
+    def test_phone_command_keeps_its_receipt_timing_after_plc_feedback(self):
+        self.start_manual()
+        message = types.SimpleNamespace(topic="blanky/mqtt_motor_1", payload=b"1", retain=False)
+        self.bridge._on_message(None, None, message)
+        queued = self.bridge.get_snapshot()["events"][-1]
+        self.assertEqual(queued["reason"], "queued")
+        self.assertGreaterEqual(queued["mqtt_processing_ms"], 0)
+        self.assertRegex(queued["mqtt_received_at"], r"T\d{2}:\d{2}:\d{2}\.\d{3}$")
+
+        self.opc.write()
+        self.opc.received["motor_1_off"] = False
+        self.opc.observe("motor_1_on")
+        phone, = [event for event in summarize_events(self.bridge.get_snapshot()["events"])
+                  if event["source"] == "mqtt_panel"]
+        self.assertEqual(phone["reason"], "state_observed")
+        self.assertEqual(phone["mqtt_received_at"], queued["mqtt_received_at"])
+        self.assertEqual(phone["mqtt_processing_ms"], queued["mqtt_processing_ms"])
+
+    def test_rejected_phone_command_still_has_receipt_timing(self):
+        message = types.SimpleNamespace(topic="blanky/mqtt_motor_1", payload=b"1", retain=False)
+        self.bridge._on_message(None, None, message)
+        event = self.bridge.get_snapshot()["events"][-1]
+        self.assertFalse(event["accepted"])
+        self.assertGreaterEqual(event["mqtt_processing_ms"], 0)
         self.assertEqual(self.opc.records, [])
 
     def test_phone_controls_follow_pending_requests_without_changing_monitored_state(self):

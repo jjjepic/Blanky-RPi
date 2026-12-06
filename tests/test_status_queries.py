@@ -117,6 +117,28 @@ class QueryParserTests(unittest.TestCase):
             items = interpret_online_items("Ativa o modo rápido e pede recolha no Tapete 3", "pt")
             self.assertEqual([item["name"] for item in items], ["MODE_FAST", "ROBOT_TO_NONMETAL"])
 
+    def test_change_mode_requests_are_not_queries_even_with_question_mark(self):
+        examples = (
+            ("pt", "Mudar modo"), ("pt", "Mudar de modo?"), ("pt", "Vamos mudar de modo?"),
+            ("pt", "Podes trocar de modo, por favor?"), ("pt", "Muda o modo."),
+            ("en", "Let's change mode?"), ("en", "Can you switch the mode?"),
+        )
+        fake_openai = types.SimpleNamespace(OpenAI=lambda: self.fail("Explicit mode change must be local"))
+        with patch.dict(sys.modules, {"openai": fake_openai}):
+            for lang, phrase in examples:
+                with self.subTest(phrase=phrase):
+                    for parse in (parse_offline_items, interpret_online_items):
+                        self.assertEqual([(item["type"], item["name"]) for item in parse(phrase, lang)],
+                                         [("command", "MODE_UNSPEC")])
+            items = interpret_online_items("Ativa o modo rápido e vamos mudar de modo?", "pt")
+            self.assertEqual([item["name"] for item in items], ["MODE_FAST", "MODE_UNSPEC"])
+
+    def test_questions_about_mode_remain_read_only(self):
+        for phrase in ("Qual é o modo ativo?", "Como posso mudar de modo?", "Em que modo estou?"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_offline_items(phrase, "pt")[0]["name"], "QUERY_MODE")
+        self.assertEqual(parse_offline_items("Não mudes de modo", "pt")[0]["name"], "UNKNOWN")
+
     def test_model_output_must_use_known_intents_and_components(self):
         items = validate_items([
             {"type": "command", "name": "START"},
